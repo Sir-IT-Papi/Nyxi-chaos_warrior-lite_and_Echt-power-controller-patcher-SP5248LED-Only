@@ -339,12 +339,20 @@ above the highest address the firmware uses (0x56BCE).
   other ring state (pairing, mode colours, battery display, the mixed preset, the colour wave) is
   untouched. Settings: `FX` right after `CFG` at `0x100110A4` (8 x effect, flags, period ms; then
   8 x 4 LEDs x 3 extra colours). State at RAM `0x56F54`-`0x56F7B`.
-* **Packing**: since 1.8.0 every function of `asm/ds4` is placed by `asm/ds4/pack.py` into 21 checked
-  zero gaps (`features.DS4_HOLES`), best fit; `asm/ds4/update_app.py` writes the result into the
-  app. The gaps are runs of zeros between functions (most are alignment padding before a function
-  on a 256-byte boundary) that nothing in the firmware points into. `0x10040310` was left out
-  (unidentified bytes just before it). The Xbox battery report (1.4-1.7) is retired; its area
-  `0x1000CE60` is reused.
+* **Packing**: since 1.8.0 every function of `asm/ds4` is placed by `asm/ds4/pack.py` into checked
+  zero gaps (`features.DS4_HOLES`, 33 in 2.0), best fit; `asm/ds4/update_app.py` writes the result into
+  the app. The gaps are runs of zeros between functions (most are alignment padding before a function
+  on a 256-byte boundary) that nothing in the firmware points into. Since 2.0 the code is linked with
+  relaxation (calls between our functions become 4-byte `jal`; sizes are measured in a trial link
+  with the sections 4 KB apart, so the real layout is never larger). Gaps added in 2.0:
+  `0x10000050` (padding between the 70-byte entry code and the block copied to RAM from `0x10000200`;
+  `main_init` copies only from `0x10000200`), `0x10010CD4` (after the tables of `0x1001085C`, whose
+  indexes are bounded: `uVar7 < 10`, `(x ^ 0x55) & 0xF`, loops of 6 and 4), `0x10040310` (the bytes
+  before it are two `ret` stubs), `0x1000CD90` (after two 20-byte structures at `0x1000CD60` and
+  `0x1000CD74`), and seven small ones (`0x1000F6F0`, `0x10023D9C`, `0x10023ED8`, `0x100245CC`,
+  `0x1002465C`, `0x1002A660`, `0x1003D324`). The Xbox battery report (1.4-1.7) is retired; its area
+  `0x1000CE60` is reused. `0x1000F006`-`0x1000F200` (after the update drive's USB device descriptor)
+  is not a DS4 gap: the ring-profile code, generic name and mode table live there.
 
 
 ## Pairing records and modes (app 1.9.0)
@@ -371,3 +379,120 @@ above the highest address the firmware uses (0x56BCE).
   restores hosts per address class; `cap_changed`/`cap_same` at `0x1001645A` (and the "mode
   unchanged" branch at `0x10016446` retargeted to them) turn state 5 into 3 and save the mode when
   Capture (`0x112BA` bit 5) is held.
+
+
+## Profiles, back buttons and the Capture reconnect (app 2.0.0)
+
+* **Capture reconnect, 2.0 behaviour** (`cap_same`, `route()`): reconnect (state 3) only if this mode's
+  address class has a host in page 1; otherwise stay in pairing (state 5). The mode is no longer saved
+  at once: `0x10FCF = 1`, so `0x1000A000` (HID channels open) sets `0x11200 = g_mode` and `0x10FCF = 2`
+  and the main loop saves it only when a connection really opens. A failed reconnect leaves settings
+  `0x400` (the mode at the next start) unchanged.
+* **Idle power-off in Switch mode** (`0x5051C`, `0x10014162`): after settings `0x444` ticks with no
+  input (5 minutes stock) the controller closes the HID channels (message `0x11` in Switch mode,
+  `0x3A` otherwise), waits up to 250 ticks, forces the link state to 0, disconnects the ACL and powers
+  off. Pressing sync + a mode button + Capture afterwards (for example by pressing everything) chose the
+  first listed mode and, in 1.9, saved it straight away, so later presses of Home tried to reconnect in
+  that mode. 2.0's deferred save avoids this.
+* **D-pad profiles** (`CFG.flags` bit 2; needs the mode-switch patches): `route()` reads D-pad bits of
+  `0x112BA` (down 1, up 2, right 4, left 8; exactly one) at the mode choice. Without Capture it sets a
+  pending profile (RAM `0x56F7C` = `0x90 | p`, `0x56F7D` = its complement, since that RAM is not cleared at
+  power-on). With Capture it looks for the slot tagged `0x40 | p << 2 | class` and makes that record
+  page 1's most recent (`make_first`: replaces the same host, keeping page 1's newer key, else an empty
+  slot, else the oldest; newer records age by one, so recency stays a permutation for `0x10040EE4`).
+  `prof_tick()` runs every 5 ms from the ring hook: once the link state is 3 with a profile pending it
+  copies page 1's rank-0 record into the profile's slot (own slot, else a free one, else the one with the
+  oldest save counter in byte 6).
+  Slots: settings `0x530`, `0x56E`, `0x5AC` (page 5 is used up to `0x52C`) and `0x708`, `0x746`, `0x784`
+  (page 7 is used up to `0x704`).
+* **Back buttons** (`back_hook`): the RAM input tick calls the macro recorder `0x100150D4` with
+  `auipc t1 / jalr ra` at RAM `0x54C58` (flash `0x10008858`); that call now goes to `back_hook`, after the
+  button remap and before the macro player `0x10015662`. For each back button set in `BACK`
+  (`CFG + 336`, 16 bytes: mask of set buttons, their extra-key bits, 2 spare, 4 x 3 button bytes) it
+  removes the bit from `0x1121C` (so recorder and player never see it), clears its extra-key bit in
+  `0x112F6` (back button 1-4 -> `0x08`, `0x10`, `0x04`, `0x02`, the generic report's extra keys), and ORs
+  the chosen buttons into `0x112EC`-`0x112EE`, as a KeyLinker mapping would. Then it calls the recorder.
+  Back button k = bit k of `0x1121C` (`0x00050E82`: GPIO `0x6C8` bit 5, `0x608` bit 2, `0x6C8` bit 5
+  with the drive reversed, `0x608` bit 4) = macro slot k at RAM `0x56444 + 0xD5 * k`.
+
+
+## Mode switch: a switch that never connects (app 2.1.0)
+
+`start_hook` replaces the call at `0x1003BF6A` (`jal 0x10040EE4`, Bluetooth start). `restore()` checks the most
+recent record's CRC against the current address and, if it does not match, brings back this address class's host
+from page 6. `swap_now()` stores only a real host. In 2.0, power-off after a failed switch left page 1 with the
+new mode's (or no) host while the saved mode was still the old one.
+
+## NYXI Warrior Lite (SP04-LV, addresses of firmware 1.71)
+
+Same chip and same code base as the Chaos, but every address differs. Model ID
+`a1ca51da724cb6103658c05d7d4e2051`; decrypted code is 0x58C00 bytes. Patches: `nyxitool/lite.py`; added code:
+`asm/lite`.
+
+* **Package:** the header starts with a blank record (tag 0, 0x44 bytes) and has no user record, so the EPIC data
+  is at `0x5C`. 0x600 bytes of filler follow the resources; the resources checksum counts them as zeros.
+* **RAM copies:** code `0x200`-`0x3E00` runs at `0x14400`, `0x3E00`-`0x7E00` at `0x50000`, `0x7E00`-`0xA600` at
+  `0x54000`. The Bluetooth address is at startup-slot offset `0x143` (Chaos: `0x14F`).
+* **Main functions:** settings read/save/flush `0x1001E338` / `0x1001E390` / `0x1001E2F0`; input tick `0x54D46`
+  (5 ms); button scan `0x50D6E`; report `0x549E0`; Switch report `0x50876`; Switch subcommands `0x55598`; Xbox report
+  `0x100185E6`; host output `0x14A40`; power key `0x100182D6`; Bluetooth address per mode `0x10013AD4`; host-record
+  check `0x10045284`; Bluetooth restart `0x1003FBA6`; light `0x1001A130`; update receiver `0x1001F68A`.
+* **Variables:** mode `0x115F2` (saved `0x11544`); second Xbox profile `0x11572`; pairing state `0x1156D`; raw buttons
+  `0x115F4`; buttons `0x1167C`; triggers `0x11684`; back buttons `0x116A9`; stick settings `0x11600`; idle limit `0x112EC`.
+* **Pins:** Turbo is port `0x6C8` bit 5, active low. PB5 (the Chaos's Turbo) is the charger status, so Chaos startup
+  code on a Lite would enter recovery mode whenever it charges.
+* **Problems found:** Xbox rumble needs bits `0x04`/`0x08` (as on the Chaos); a single host record for all modes; a
+  dead zone of 17 % (21 % on the other board type) with full tilt at 80-84 %.
+* **Not problems:** the Switch stick calibration at `0x603D` is right, the motion sensor already runs at 416 Hz, and
+  A/B in Switch mode follow the printed letters.
+* **Mode 7, "Gamepad_Touch":** a touch-screen mode for phones that no button combination selects.
+* **GameCube triggers:** output payload `05 06 0B 0B` makes the Switch report carry analog triggers, probably for
+  NYXI's GameCube adapter.
+
+### 1.69 compared with 1.71
+
+Main variables keep their addresses; functions move by up to about 0x500. Most instructions have a counterpart.
+Changed in 1.71: full tilt is applied to the stick's distance from the centre (`0x50CD2`, new; the margin at
+`0x11602` / `0x11609` is in percent) instead of per axis (margin in raw units of 256); Bluetooth scheduling and
+advertising; reconnect and light-blink logic; the settings-reset flag is cleared once used. Places per version:
+`nyxitool/lite_sigs.py`, made by `asm/lite/make_tables.py`. The added code (`asm/lite`) is the same for every version
+and calls the firmware through a table of addresses (`VEC`) that the app fills in.
+
+### Added in app 2.3
+
+* **Placement:** the added code is stored as small sections (`nyxitool/lite_code.py`). `nyxitool/link.py` puts only
+  the ones that are needed into the unused gaps of the opened version and resolves their addresses.
+* **Mode slots:** 0 Generic, 1 Xbox, 2 Switch, 3 second Xbox profile or PS4. PS4 is Generic (mode 1) with the
+  variant byte set, its own Bluetooth address, device ID record (`054C:05C4`) and HID descriptor. Its host record is
+  marked `0x5B` instead of `0x5A`, so an Xbox pairing in that slot is never used for PS4, or the reverse.
+* **PS4 state** is kept at `0x11454`, inside the report buffer at `0x113B8` that otherwise only Switch mode uses.
+* **Round sticks:** stock 1.71 stretches the circle to a square at `0x50CD2`. A perfect stick gives 15.0 % circularity
+  error in the emulator with stock 1.71 (14.8 % measured on a real one), 23.4 % with stock 1.69, 0.0 % with the
+  round option.
+* **Three small lights above Home:** LEDs 5 to 7 of the string (colours at `0x11534`, `0x11537`, `0x1153A`). The middle
+  one is Turbo; the outer two follow the macro state of the back buttons (`0x11782`, `0x11780`). None shows the battery.
+* **Gear button and the shift register (fixed in 2.4.0):** FN is port `0x688` bit 2, also the clock of the shift register
+  that reads A, B, X, Y and the D-pad. The register is probably unpowered while the startup code runs, so a held button can
+  pull the line low like FN does. FN therefore only counts with USB present or no power key held (`0x6C` bits 20, 19).
+* **Waking up:** only sync and Home start the controller from off, so a reconnect needs one of them.
+
+### Main light
+
+`0x5047E` -> `0x1001A130` runs every 5 ms and looks the colour up for 4 LEDs (`0x10018A0A`), then sends 21 bytes (7
+LEDs) at `0x10018930`. The effects replace that lookup for colour numbers `0xF8`-`0xFB`. Frame counter: `0x112D4`,
+state of a stock breathing effect that is never started.
+
+## Round sticks and names on the Chaos (app 2.5.0)
+
+* The scan at RAM `0x50E82` scales each axis (`0x50CC8`, outer margin from settings byte 2 / 9 times 256) and then
+  calls the round dead zone `0x10016A2E` once (RAM `0x51116`). With *Round*, that call goes to `round_sticks`
+  (`asm/ds4/modes.c`) and the two reads of the margin (`0x50CE6`, `0x50DD8`) become 0. The settings themselves are not
+  changed, so stock firmware behaves as before. Emulated error of a perfect stick: stock 8.6 %, round 0.0 %.
+* Names: `0x100118C8` returns a string per mode. Switch mode loads its address at `0x10011928`; the app points that at
+  `SWITCH_NAME` in its own code.
+
+## NYXI Chaos 1.00 compared with ECHTPower 1.05
+
+Same size. One instruction differs (`0x100119BE`: 0x40 against -16, a charger setting, 2 bytes shorter in 1.05), plus
+the product ID and version at `0x10003B1A`; the code from there to `0x10017D66` moved by 2-4 bytes. See
+`nyxitool/convert.py`.

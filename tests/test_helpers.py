@@ -185,7 +185,7 @@ class Runner(unittest.TestCase):
         d = runner.helper_dir()
         try:
             self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
-            self.assertEqual(sorted(os.listdir(d)), sorted(runner.HELPERS.values()))
+            self.assertEqual(sorted(os.listdir(d)), sorted(list(runner.HELPERS.values()) + ["winstor.py"]))
         finally:
             import shutil
             shutil.rmtree(d)
@@ -194,3 +194,181 @@ class Runner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FAKE_WINSTOR = '''
+"""Test double for winstor.py: one fake controller, either in update mode or in the recovery loader."""
+import struct
+STATE = {"mode": "update", "flash": bytearray(b"\\xff" * 0x10000), "blocks": [], "gone_after": None,
+         "usb": set()}
+
+class ScsiFailed(OSError):
+    def __init__(self, msg, gone=False):
+        super().__init__(msg)
+        self.gone = gone
+
+def is_admin():
+    return True
+
+def find(vendor, product, revision=None):
+    want = {"update": ("Gamepad", "Updater"), "recovery": ("Generic", "Bootloader")}.get(STATE["mode"])
+    return [r"\\\\.\\PhysicalDrive3"] if want and (vendor, product) == want else []
+
+def exists(path):
+    return STATE["mode"] is not None
+
+def usb_devices():
+    return set(STATE["usb"])
+
+class Disk:
+    def __init__(self, path):
+        if STATE["mode"] is None:
+            raise ScsiFailed("gone", gone=True)
+        self.path = path
+    def close(self):
+        pass
+    def scsi(self, cdb, direction, length, data=None, timeout_ms=5000):
+        if STATE["mode"] is None:
+            raise ScsiFailed("gone", gone=True)
+        f = STATE["flash"]
+        if STATE["mode"] == "update":
+            assert len(cdb) == 10
+            if cdb[0] == 0xF1:
+                return bytes(range(16)) + struct.pack("<H", 105) + b"\\0\\0"
+            if cdb[0] == 0xF2:
+                return bytes(20)
+            if cdb[0] == 0xF0:
+                assert direction == "out" and len(data) == 512
+                STATE["blocks"].append(bytes(data))
+                if STATE["gone_after"] == len(STATE["blocks"]):
+                    STATE["mode"] = None
+                return None
+        op = cdb[1]
+        a1, a2, a3 = struct.unpack(">IBH", bytes(cdb[2:9]))
+        if op == 0x01:
+            return bytes(f[a1:a1 + a3])
+        if op == 0x02:
+            f[a1:a1 + len(data)] = data
+            return None
+        if op == 0x03:
+            f[a1:a1 + 0x1000] = b"\\xff" * 0x1000
+            return None
+        raise AssertionError(hex(op))
+'''
+
+
+class WindowsHelpers(unittest.TestCase):
+    """The helpers' Windows code paths, against a fake winstor (no Windows or controller needed)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        for f in ("gamepad_updater.py", "bt_flash.py", "recovery_mode.py"):
+            Path(self.dir, f).write_text(Path(HELPERS, f).read_text())
+        Path(self.dir, "winstor.py").write_text(FAKE_WINSTOR)
+
+    def load(self, name):
+        with mock.patch.object(sys, "platform", "win32"):
+            spec = importlib.util.spec_from_file_location(name, os.path.join(self.dir, name + ".py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        mod.time.sleep = lambda s: None
+        return mod
+
+    def test_updater_info_and_blocks(self):
+        GU = self.load("gamepad_updater")
+        self.assertTrue(GU.WIN)
+        st = GU.winstor.STATE
+        self.assertEqual(GU.find_devices(), [(r"\\.\PhysicalDrive3", r"\\.\PhysicalDrive3")])
+        self.assertFalse(GU.rom_loader_present())
+        with redirect_stdout(io.StringIO()):
+            dev, model, ver = GU.read_device(r"\\.\PhysicalDrive3", exclusive=True)
+        self.assertEqual((model, ver), (bytes(range(16)), 105))
+        dev.write_block(b"\x11" * 512)
+        self.assertEqual(st["blocks"], [b"\x11" * 512])
+        st["mode"] = None                                    # unplugged
+        with self.assertRaises(GU.ScsiError):
+            dev.write_block(b"\x22" * 512)
+        self.assertFalse(GU.node_exists(r"\\.\PhysicalDrive3"))
+
+    def test_updater_sees_reboot_and_recovery_loader(self):
+        GU = self.load("gamepad_updater")
+        st = GU.winstor.STATE
+        st["mode"], st["usb"] = "recovery", {("USB\\VID_045E&PID_028E\\1", "045e", "028e", "")}
+        self.assertTrue(GU.rom_loader_present())
+        self.assertEqual(GU.usb_devices(), st["usb"])
+
+    def test_recovery_loader_read_write(self):
+        BT = self.load("bt_flash")
+        st = BT.winstor.STATE
+        st["mode"] = "recovery"
+        self.assertEqual(BT.find(), r"\\.\PhysicalDrive3")
+        dev = BT.Dev(BT.find())
+        data = bytes(range(256)) * 16
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(BT.write_sector(dev, 0x2000, data))
+            self.assertEqual(BT.read_stable(dev, 0x2000, 0x1000), data)
+        st["mode"] = None
+        with self.assertRaises(BT.Gone):
+            dev.cmd(0x01, arg1=0, arg3=16, recv=16)
+
+    def test_recovery_mode_loads_with_windows_helpers(self):
+        RM = self.load("recovery_mode")
+        RM.GU.winstor.STATE["mode"] = "recovery"
+        self.assertEqual(RM.mode_now(), "recovery")
+
+    def test_winstor_structures(self):
+        """The real winstor.py: SCSI_PASS_THROUGH_DIRECT has the Windows layout (64-bit: 56 bytes)."""
+        import ctypes
+        fake = mock.MagicMock()
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(ctypes, "WinDLL", fake, create=True):
+            spec = importlib.util.spec_from_file_location("winstor_real", os.path.join(HELPERS, "winstor.py"))
+            ws = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ws)
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            self.assertEqual(ctypes.sizeof(ws.SPTD), 56)
+            self.assertEqual(ws.SPTD.DataBuffer.offset, 24)
+            self.assertEqual(ws.SPTD.Cdb.offset, 36)
+            self.assertEqual(ws.SPTDSense.sense.offset, 60)
+        else:
+            self.assertEqual(ctypes.sizeof(ws.SPTD), 44)
+
+
+class InProcessRunner(unittest.TestCase):
+    """runner._run_here (how Windows runs the helpers): output lines, input, exit codes."""
+
+    def test_lines_input_and_exit(self):
+        from nyxitool import runner
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "helpers"))
+        Path(d, "helpers", "fake.py").write_text(
+            "import sys, os\nprint('one')\nprint('\\r  50%', end='', flush=True)\nprint('\\r 100%')\n"
+            "a = input('Type yes: ')\nprint('got', a, sys.argv[1:], bool(os.environ.get('NYXI_LOG_DIR')))\n"
+            "sys.exit('stopped here')\n")
+        lines = []
+        with mock.patch.object(runner, "HERE", d), mock.patch.dict(runner.HELPERS, {"fake": "fake.py"}):
+            code = runner._run_here("fake", ["x", "y"], lines.append, "yes\n")
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[:3], ["one", "  50%", " 100%"])
+        self.assertIn("got yes ['x', 'y'] True", "".join(lines))
+        self.assertEqual(lines[-1], "stopped here")
+        self.assertIsNot(sys.stdout, None)
+
+
+class SelfRun(unittest.TestCase):
+    """The portable program runs the helpers itself (pkexec PROGRAM --run-helper ...)."""
+
+    def test_frozen_command_uses_the_program(self):
+        from nyxitool import runner
+        with mock.patch.object(sys, "frozen", True, create=True), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("APPIMAGE", None)
+            with mock.patch.object(os, "geteuid", lambda: 0):
+                cmd = runner.linux_command("recmode", ["status"], "/nonexistent")
+        self.assertEqual(cmd, [sys.executable, "--run-helper", "recmode", "status"])
+
+    def test_run_helper_entry(self):
+        import subprocess
+        r = subprocess.run([sys.executable, "-m", "nyxitool", "--run-helper", "recmode", "selftest"],
+                           cwd=os.path.join(HELPERS, "..", ".."), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("matches tested package: True", r.stdout)

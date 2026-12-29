@@ -20,7 +20,7 @@ def asm(src, addr, march="rv32im", **syms):
         return open(b, "rb").read()
 
 
-def c_startup():
+def c_startup(*defs):
     with tempfile.TemporaryDirectory() as d:
         src, o, eo, ld, elf, b = (os.path.join(d, x) for x in ("s.c", "s.o", "e.o", "l.ld", "s.elf", "s.bin"))
         open(os.path.join(d, "e.S"), "w").write(".section .text.entry\n.globl _start\n_start:\n    j startup\n")
@@ -28,7 +28,7 @@ def c_startup():
                             "*(.rodata*) *(.srodata*) } /DISCARD/ : { *(.comment) *(.riscv.attributes) } }\n")
         cc = ["clang", "--target=riscv32", "-march=rv32imc", "-mabi=ilp32", "-Os", "-ffreestanding",
               "-fno-builtin", "-nostdlib", "-mno-relax", "-c"]
-        subprocess.run(cc + [os.path.join(HERE, "recovery_startup.c"), "-o", o], check=True)
+        subprocess.run(cc + list(defs) + [os.path.join(HERE, "recovery_startup.c"), "-o", o], check=True)
         subprocess.run(["clang", "--target=riscv32", "-march=rv32imc", "-c", os.path.join(d, "e.S"), "-o", eo],
                        check=True)
         subprocess.run(LD + ["-T", ld, eo, o, "-o", elf], check=True)
@@ -66,6 +66,16 @@ checks.append(("ds4/ (PS4 mode, ring effects, warnings, Switch fixes)", *ds4()))
 sys.path.insert(0, os.path.join(HERE, "ds4"))
 import pack                                                       # noqa: E402
 checks.append(("ds4/pack.py regions = features.DS4_HOLES", repr(pack.REGIONS).encode(), repr(F.DS4_HOLES).encode()))
+checks += [("recovery_startup.c -DNO_BUTTON", c_startup("-DNO_BUTTON"), startup.STARTUP_PLAIN),
+           ("recovery_startup.c -DLITE (Warrior Lite)", c_startup("-DLITE"), startup.STARTUP_LITE)]
+sys.path.insert(0, os.path.join(HERE, "lite"))
+import build as lite_build                                        # noqa: E402
+from nyxitool import lite_code                                    # noqa: E402
+_secs, _syms = lite_build.build()
+_flat = lambda d: b"".join(n.encode() + (b if isinstance(b, bytes) else bytes.fromhex(b)) + repr((a, list(r))).encode()
+                           for n, (a, b, r) in sorted(d.items()))
+checks.append(("lite/ (Warrior Lite)", _flat(_secs), _flat(lite_code.SECTIONS)))
+checks.append(("lite/ symbols", repr(sorted(_syms.items())).encode(), repr(sorted(lite_code.SYMBOLS.items())).encode()))
 bad = 0
 for name, built, used in checks:
     same = built == used

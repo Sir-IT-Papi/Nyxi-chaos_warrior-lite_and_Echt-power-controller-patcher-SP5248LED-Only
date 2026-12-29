@@ -2,7 +2,7 @@
 Type=Application
 Name=NYXI Chaos Tool
 Exec=nyxi-tool
-Comment=Custom firmware builder for NYXI Chaos / ECHTPower controllers
+Comment=Custom firmware builder for NYXI Chaos, ECHTPower and Warrior Lite controllers
 Icon=nyxi-tool
 Categories=Utility;
 Terminal=false

@@ -21,7 +21,16 @@ Usage:
 Standard library only. Needs root (or membership of the 'disk' group).
 """
 
-import argparse, ctypes, errno, fcntl, glob, hashlib, os, struct, subprocess, sys, time
+import argparse, ctypes, errno, glob, hashlib, importlib.util, os, struct, subprocess, sys, time
+
+WIN = sys.platform == "win32"
+if WIN:                                      # Windows: SCSI commands through winstor.py (same folder)
+    _spec = importlib.util.spec_from_file_location(
+        "winstor", os.path.join(os.path.dirname(os.path.abspath(__file__)), "winstor.py"))
+    winstor = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(winstor)
+else:
+    import fcntl
 
 # --------------------------------------------------------------------------
 # Constants from the Windows updater
@@ -96,6 +105,25 @@ class Package:
     def __init__(self, data, model_id, version, source):
         self.data, self.model_id, self.version, self.source = data, model_id, version, source
 
+def header_records(p):
+    """{tag: offset of its data} for the records in a package header."""
+    out, o = {}, 8
+    while o + 8 <= 0xFE:
+        n = struct.unpack_from("<I", p, o + 4)[0]
+        if (p[o:o + 4] == bytes(4) and n == 0) or o + 8 + n > 0x100:
+            break
+        if p[o:o + 4] != bytes(4):
+            out[bytes(p[o:o + 4])] = o + 8
+        o += 8 + n
+    return out
+
+def info_at(p):
+    """Offset of the INFO record's data (0x10, or later: the Warrior Lite starts with a blank record)."""
+    e = header_records(p).get(TAG(b"INFO"))
+    if e is None:
+        fail("no INFO record in the package header")
+    return e
+
 def load_package(path):
     raw = open(path, "rb").read()
     fot = raw.find(b"FOT\x00")
@@ -109,8 +137,9 @@ def load_package(path):
         src = "updater .exe"
     else:
         # Raw package: take model ID / version from the package's own header (INFO section)
-        model_id = raw[fot + 0x24: fot + 0x34]
-        version = struct.unpack_from("<H", raw, fot + 0x34)[0]
+        e = fot + info_at(raw[fot:fot + 0x200])
+        model_id = raw[e + 0x14: e + 0x24]
+        version = struct.unpack_from("<H", raw, e + 0x24)[0]
         src = "raw package"
     data = raw[fot: fot + total]
     if len(data) != total:
@@ -127,9 +156,10 @@ def verify_package(pkg):
     chk(crc16(p[:0xFE]) == struct.unpack_from("<H", p, 0xFE)[0],
         "header self-checksum at 0xFE (controller error 3 if wrong)")
     chk(len(p) % BLOCK == 0, f"package size {len(p)} bytes = {len(p)//BLOCK} blocks of 512")
-    chk(p[8:12] == TAG(b"INFO") and p[0x10:0x14] == b"EPIC", "INFO section, vendor tag 'EPIC'")
-    chk(p[0x24:0x34] == pkg.model_id, "model ID inside package matches the updater's model ID")
-    chk(struct.unpack_from("<H", p, 0x34)[0] == pkg.version, f"version inside package = {vstr(pkg.version)}")
+    e = info_at(p)
+    chk(p[e:e + 4] == b"EPIC", "INFO section, vendor tag 'EPIC'")
+    chk(p[e + 0x14:e + 0x24] == pkg.model_id, "model ID inside package matches the updater's model ID")
+    chk(struct.unpack_from("<H", p, e + 0x24)[0] == pkg.version, f"version inside package = {vstr(pkg.version)}")
 
     # code (XCOD) and resources (XRES) regions: header CRC + every block CRC
     regions = {}
@@ -155,8 +185,18 @@ def verify_package(pkg):
         res += blk
     chk(good, f"all {nb} resource blocks decrypt with valid CRCs")
 
-    # flash boot header + region table (at 0x63400 in this package layout)
-    hb = off + 0x200
+    # The header copy follows the resources, on the Warrior Lite after filler up to a 4 KB boundary
+    # (zeros in the resources checksum); the header's DATA record says where.
+    data = header_records(p).get(TAG(b"DATA"))
+    if data is None:
+        chk(False, "DATA record in the package header")
+        return bad
+    end = off
+    off, hb = struct.unpack_from("<2I", p, data + 8)
+    if not (end <= off < end + 0x1000 and hb == off + 0x200 and hb + 0x1000 == len(p)):
+        chk(False, "package layout")
+        return bad
+    res += bytes(off - end)
     hdr = lfsr(p[hb:hb+0x40], MAGIC_LVMG)
     chk(crc16(hdr[:62]) == struct.unpack_from("<H", hdr, 62)[0] and hdr[0] == 0x5A and sum(hdr[:4]) & 0xFF == 0,
         "flash boot header")
@@ -168,7 +208,7 @@ def verify_package(pkg):
     # package header checksums (header + its copy)
     want = (crc16(p[hb:hb+0x200]), crc16(p[hb+0x200:hb+0x400]), crc16(p[0x200:off]), crc16(p[hb:]))
     for base, nm in ((0, "package header checksums"), (off, "package header copy checksums")):
-        chk(struct.unpack_from("<4H", p, base + 0x38) == want, nm)
+        chk(struct.unpack_from("<4H", p, base + e + 0x28) == want, nm)
     chk(p[off:off+0x200] == p[:0x200], "header copy identical to header")
     down = p[hb + 0xC0: hb + 0x100]
     chk(down[:4] == bytes([0xC4, 0xCF, 0xD7, 0xCE]) and sum(down) % 256 == 0,
@@ -201,14 +241,32 @@ class Device:
         """exclusive: O_EXCL on a block device makes the kernel refuse mounts and other exclusive
         users (desktop automounters, another copy of this tool) while we send the update."""
         self.node = node
+        if WIN:
+            self.disk = winstor.Disk(node)
+            return
         self.fd = os.open(node, os.O_RDWR | os.O_NONBLOCK | (os.O_EXCL if exclusive else 0))
 
     def close(self):
+        if WIN:
+            self.disk.close()
+            return
         os.close(self.fd)
 
     def _cmd(self, opcode, direction, data_len, data=b""):
         # 10-byte CDB like the Windows tool. It leaves bytes 6..9 as leftover stack
         # contents (drive letter, etc.), so the controller cannot depend on them; we send 0.
+        if WIN:
+            last = None
+            for attempt in range(RETRIES):
+                try:
+                    return self.disk.scsi(bytes([opcode] + [0] * 9), "out" if data else "in", data_len,
+                                          data or None, SCSI_TIMEOUT_MS)
+                except winstor.ScsiFailed as e:
+                    last = str(e)
+                    if e.gone:
+                        break
+                time.sleep(0.02)
+            raise ScsiError(f"command {opcode:#04x} failed: {last}")
         cdb = (ctypes.c_ubyte * 10)(opcode, *([0] * 9))
         buf = ctypes.create_string_buffer(data, data_len) if data else ctypes.create_string_buffer(data_len)
         sense = ctypes.create_string_buffer(32)
@@ -250,7 +308,12 @@ def sysread(path):
     except OSError:
         return ""
 
+def node_exists(node):
+    return winstor.exists(node) if WIN else os.path.exists(node)
+
 def usb_ids(sysblock):
+    if WIN:
+        return None
     p = os.path.realpath(os.path.join(sysblock, "device"))
     while p != "/":
         v, d = sysread(os.path.join(p, "idVendor")), sysread(os.path.join(p, "idProduct"))
@@ -260,6 +323,8 @@ def usb_ids(sysblock):
     return None
 
 def find_devices():
+    if WIN:
+        return [(p, p) for p in winstor.find(INQ_VENDOR, INQ_MODEL, INQ_REV)]
     found = []
     for sb in sorted(glob.glob(SYSFS + "/block/sd*")):
         d = os.path.join(sb, "device")
@@ -270,6 +335,8 @@ def find_devices():
 
 def mounted_parts(node):
     out = []
+    if WIN:                                  # Windows keeps the drive usable while it has a letter
+        return out
     try:
         lines = open("/proc/mounts").read().splitlines()
     except OSError:
@@ -294,6 +361,13 @@ def unmount(node):
 
 def open_exclusive(node, tries=5):
     """Open the drive for flashing with nobody else using it."""
+    if WIN:
+        try:
+            return Device(node)
+        except PermissionError as e:
+            fail(str(e))
+        except winstor.ScsiFailed as e:
+            fail(f"could not open {node}: {e}")
     for attempt in range(tries):
         try:
             return Device(node, exclusive=True)
@@ -312,6 +386,8 @@ def open_exclusive(node, tries=5):
 
 def usb_devices():
     """Set of (bus path, vid, pid, product) for every USB device currently attached."""
+    if WIN:
+        return winstor.usb_devices()
     out = set()
     for d in glob.glob(SYSFS + "/bus/usb/devices/*"):
         v = sysread(d + "/idVendor").lower()
@@ -321,6 +397,8 @@ def usb_devices():
 
 def rom_loader_present():
     """True if the chip's built-in recovery loader ('Generic Bootloader') is attached."""
+    if WIN:
+        return bool(winstor.find("Generic", "Bootloader"))
     for sb in glob.glob(SYSFS + "/block/sd*"):
         d = os.path.join(sb, "device")
         if sysread(d + "/vendor") == "Generic" and sysread(d + "/model").startswith("Bootloader"):
@@ -332,7 +410,10 @@ def rom_loader_present():
 # --------------------------------------------------------------------------
 def locate(wait):
     step("Looking for the controller in upgrade mode")
-    if os.geteuid() != 0:
+    if WIN:
+        if not winstor.is_admin():
+            warn("not running as administrator; opening the controller will fail")
+    elif os.geteuid() != 0:
         warn("not running as root; if opening the device fails, re-run with sudo")
     deadline = time.time() + wait
     while True:
@@ -350,7 +431,9 @@ def locate(wait):
     ids = usb_ids(sb)
     if ids:
         info(f"USB ID {ids[0]}:{ids[1]}  manufacturer '{ids[2]}'  product '{ids[3]}'")
-    if sysread(sb + "/removable") == "1":
+    if WIN:
+        pass
+    elif sysread(sb + "/removable") == "1":
         ok("reported as a removable device (as the Windows tool requires)")
     else:
         warn("device is not reported as removable (the Windows tool only accepts removable drives)")
@@ -369,9 +452,11 @@ def read_device(node, exclusive=False):
         try:
             dev = Device(node)
         except PermissionError:
-            fail(f"permission denied opening {node}; run with sudo")
+            fail(f"permission denied opening {node}; " + ("start the app as administrator" if WIN else "run with sudo"))
         except OSError as e:
             fail(f"could not open {node}: {e.strerror}")
+        except Exception as e:                       # winstor.ScsiFailed
+            fail(f"could not open {node}: {e}")
     try:
         r = dev.info()
     except ScsiError as e:
@@ -418,7 +503,7 @@ def flash(dev, node, pkg, assume_yes):
     step("Flashing")
     t0 = time.time()
     for i, blk in enumerate(blocks):
-        if not os.path.exists(node):
+        if not node_exists(node):
             print()
             fail(f"controller disconnected at block {i}/{len(blocks)} "
                  "(Windows tool: 'The USB is disconnected!')")
@@ -487,7 +572,7 @@ def watch_reboot(pkg, before, node, wait=None):
             print("          Recover with:  sudo python3 bt-flash.py restore chaos_full_backup_working_v106.bin")
             print("          or flash an older package once it starts again.")
             report("recovery"); sys.exit(3)
-        devs = [] if os.path.exists(node) else find_devices()   # ignore the old session until it is gone
+        devs = [] if node_exists(node) else find_devices()   # ignore the old session until it is gone
         if devs:                                   # back in update mode (L3 still held): read the version
             time.sleep(1)
             try:

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a portable single-file Linux program: dist/NYXI_Chaos_Tool (no install needed).
-# Needs a Python with Tk (Arch: sudo pacman -S python tk; Debian/Ubuntu: sudo apt install python3-tk).
+# Needs a Python with Tk (Arch: sudo pacman -S python tk; Debian/Ubuntu: sudo apt install python3-tk;
+# Fedora: sudo dnf install python3-tkinter; openSUSE: sudo zypper install python3-tk).
 set -euo pipefail
 cd "$(dirname "$0")"
 PY=""

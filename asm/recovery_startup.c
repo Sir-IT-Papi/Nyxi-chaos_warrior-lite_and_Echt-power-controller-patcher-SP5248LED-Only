@@ -147,6 +147,35 @@ static void trim(void)
     if (f[10] == 0x3C && f[11] == 0x92) R8(TRIM + 4) = 1;
 }
 
+#if defined(NO_BUTTON)          /* start the firmware whatever is held */
+static int turbo_held(void) { return 0; }
+#elif defined(LITE)
+/* Warrior Lite: Turbo is port 0x6C0 bit 5 and FN port 0x680 bit 2, low = held (PB5 is the charger's status
+ * pin there). Either one counts, because it is not certain which of them carries the gear icon. Same
+ * pull-ups as the firmware's own key scan: strong first, then weak. Three reads must agree. */
+static int low3(uint32_t port, uint32_t bit)
+{
+    uint32_t dir = REG(port + 0x0C), de = REG(port + 0x10), pu = REG(port + 0x24), pus = REG(port + 0x2C);
+    int held = 1;
+    REG(port + 0x10) = de | bit; REG(port + 0x0C) = dir | bit;
+    REG(port + 0x24) = pu | bit; REG(port + 0x2C) = pus | bit;
+    wait(200);
+    REG(port + 0x2C) = pus & ~bit;
+    for (int i = 0; i < 3; i++) {
+        wait(2000);
+        if (REG(port + 8) & bit) held = 0;
+    }
+    REG(port + 0x10) = de; REG(port + 0x0C) = dir; REG(port + 0x24) = pu; REG(port + 0x2C) = pus;
+    return held;
+}
+/* FN is also the clock line of the shift register that reads A, B, X, Y and the D-pad. The register has no
+ * supply yet at this moment, so holding one of those can pull the line low like FN does. A controller being
+ * switched on with sync or Home (register 0x6C bit 19 low = power key down) and without USB (bit 20 low) never
+ * wants recovery mode, which needs USB: FN does not count then. Either bit alone is enough to let FN count, so
+ * that recovery mode stays reachable if one of them is not what it should be. */
+static int woken_by_key(void) { return !(REG(0x6C) & 0x180000); }
+static int turbo_held(void) { return low3(0x6C0, 0x20) || (!woken_by_key() && low3(0x680, 0x04)); }
+#else
 /* Turbo (PB5) pulled low = held. Pull-up on while reading, registers restored afterwards. */
 static int turbo_held(void)
 {
@@ -157,6 +186,7 @@ static int turbo_held(void)
     REG(0x650) = de; REG(0x64C) = dir; REG(0x65C) = pu;
     return !(v & 0x20);
 }
+#endif
 
 int startup(void)
 {

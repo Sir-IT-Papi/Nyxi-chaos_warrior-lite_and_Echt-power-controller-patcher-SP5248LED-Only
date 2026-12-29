@@ -81,7 +81,7 @@ static void hue_put(uint32_t h, uint8_t *o)
 
 /* o = a + (b - a) * f / 256, per byte; a or b may be flash or RAM */
 __attribute__((noinline))
-static void mix(uint8_t *o, const volatile uint8_t *a, const volatile uint8_t *b, uint32_t f)
+void mix(uint8_t *o, const volatile uint8_t *a, const volatile uint8_t *b, uint32_t f)
 {
     for (int j = 0; j < 3; j++) o[j] = (uint8_t)(((int32_t)a[j] * (int32_t)(256 - f) + (int32_t)b[j] * (int32_t)f) >> 8);
 }

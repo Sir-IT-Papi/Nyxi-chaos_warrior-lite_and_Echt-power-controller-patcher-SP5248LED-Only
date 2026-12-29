@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nyxi-tool"
-version = "1.9.0"
-description = "Custom firmware builder for NYXI Chaos / ECHTPower Wireless Pro controllers"
+version = "2.5.0"
+description = "Custom firmware builder for NYXI Chaos, ECHTPower Wireless Pro and NYXI Warrior Lite controllers"
 requires-python = ">=3.9"
 license = {text = "MIT"}
 dependencies = ["sv-ttk>=2.6"]

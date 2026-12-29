@@ -104,6 +104,19 @@ swap_hook:                      # called (ra = 0x10016452) in place of 0x1003B42
     lui   t1, %hi(0x1003B426)
     jalr  zero, %lo(0x1003B426)(t1)    # the stock call, returning to 0x10016452
 
+# 0x1003BF6A: jal 0x10040EE4 (the stock check of the pairing records at Bluetooth start) -> here
+    .section .text.stub_start_hook, "ax"
+    .balign 4
+    .globl start_hook
+start_hook:
+    addi  sp, sp, -16
+    sw    ra, 12(sp)
+    call  restore
+    lw    ra, 12(sp)
+    addi  sp, sp, 16
+    lui   t1, %hi(0x10040EE4)
+    jalr  zero, %lo(0x10040EE4)(t1)    # the stock check, returning to 0x1003BF6E
+
     .section .text.stub_cap, "ax"
     .balign 4
     .globl cap_changed
@@ -112,16 +125,15 @@ cap_changed:                    # the mode changed: the instructions we replaced
     li    a4, -1
     lui   a5, 0x12
     sb    a4, 212(a5)           # 0x120D4 = 0xFF
-cap_same:                       # Capture held: reconnect to this mode's last host, don't pair
-    lui   t0, 0x11
-    lbu   t1, 0x2ba(t0)         # remapped buttons, byte 2 (Capture = 0x20)
-    andi  t1, t1, 0x20
-    beqz  t1, 1f
+cap_same:                       # route() (modes.c): 3 = reconnect, else pair as the firmware does
+    call  route
     li    t1, 3
-    sb    t1, 0x239(t0)         # pairing state 3: reconnect (5 = pair)
-    lbu   t1, 0x2b4(t0)         # the mode just chosen ...
-    sb    t1, 0x200(t0)         # ... saved by the main loop to settings 0x400 ...
-    li    t1, 2
-    sb    t1, -0x31(t0)         # ... now (0x10FCF = 2, as after a finished pairing)
+    bne   a0, t1, 1f
+    lui   t0, 0x11
+    sb    a0, 0x239(t0)         # pairing state 3: reconnect (5 = pair)
+    lbu   t1, 0x2b4(t0)         # the mode just chosen; the firmware saves it to settings 0x400
+    sb    t1, 0x200(t0)         # once the connection opens (0x1000A000: 0x10FCF 1 -> 2), so a
+    li    t1, 1                 # reconnect that never connects leaves the old mode in place
+    sb    t1, -0x31(t0)
 1:  lui   t1, %hi(0x10016462)
     jalr  zero, %lo(0x10016462)(t1)

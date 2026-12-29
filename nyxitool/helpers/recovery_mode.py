@@ -7,6 +7,7 @@ No vendor files are used or needed: the small update package below is generated 
     sudo python3 recovery-mode.py enter                 # controller in update mode (hold L3, plug in)
     sudo python3 recovery-mode.py dump BACKUP.bin       # controller in recovery mode
     sudo python3 recovery-mode.py leave --backup BACKUP.bin
+    sudo python3 recovery-mode.py repair --backup BACKUP.bin   # stuck in recovery mode after a bad update
     python3 recovery-mode.py status
 
 What "enter" sends: a 9 KB update package made of
@@ -183,6 +184,82 @@ T_HDR100 = bytes.fromhex(  # update header 0x100-0x147: 'keep the device's Bluet
 XCOD_KEY, XAPP = 0xC4816401, 0x50504158
 MAC_AT = 0x14F
 
+# ------------------------------------------------------------------ NYXI Warrior Lite (SP04-LV)
+# Same chip and startup format; the settings block is an older layout, so the Bluetooth address sits
+# elsewhere, and PB5 (Turbo on the Chaos) is the charger's status pin. Never run the Chaos routines
+# on it: they would start recovery mode whenever it charges.
+MODEL_LITE = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2051")
+LITE_T_82 = bytes.fromhex(
+    "0000cbd09f0137e043000600000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000")
+LITE_T_INFO = bytes.fromhex(
+    "494e464f010069000000000000000041000000000003000506001a1a18140902060d0042542d424f5800000000000000"
+    "0000000000000000000000000000000000000000000000000002ff0001000707053704000400004c452d52656d6f7465"
+    "72000000000000000000000000000000000000000000000001")
+LITE_HDR100 = bytes.fromhex(
+    "010f43010000060337e0000000000000000098b6e959870a0000000000000000000098b6e90000000000000000000000"
+    "00000000000000000000000000000000000098b6e9ffffff")
+LITE_MAC_AT = 0x143
+LITE_EPIC = (0x5854FF48, 0x8768C1C1, 0xC297C1BA)
+STUB_PLAIN = bytes.fromhex("67800000")      # ret: "nothing to start here", the ROM goes on
+# recovery_startup.c built with -DNO_BUTTON: starts the firmware whatever is held
+STARTUP_PLAIN = bytes.fromhex(
+    "6f004000011106ce22cc26ca4ac84ec649658345b5047d466366b60093050002a305b504232400502328000413050020"
+    "232aa004232c000437a52400130505f0232ea00405452328a004032500041375051065dd032540064d9921052322a006"
+    "0d452328a00a370508001305c507029541651d052320a054371501001305c5b9b7450800f105829549658345b5041306"
+    "10026366b60093052002a305b50420417c45930504081305a10009468146014782975dc10355a1009305040413160501"
+    "518d49667c46b746505093868615a98e1305060a41677d171306000482972dcd032540348355a100420541816396a506"
+    "c9641385040fb74508009386050413068002814582963745050023280500232a0500fc449305040c1385040613060004"
+    "8146014782970dc9a850b7d5d7ce938545fc6313b5020145c965138605069385050a834606001307160036953a86e31a"
+    "b7fe1375f50f09c90145f2406244d2444249b24905618280c96583d645071396f60079752a963745050050c919c491c6"
+    "b746050090ca23aa06001386050a9385050e14491842ba9614c24106e31bb6fe49658345b504130620026366b6009305"
+    "3002a305b5040324050a37c5cfc49305853d228597000000e780801e51d537050800130545060295c96423a4a4109700"
+    "0000e7804024376581c41305154023a4a4101305040123a2a41003a5440e229523a0a41003c5b4049305300263e6a500"
+    "13054002a385a40403a5041083a5441003a68410854697000000e78080280dd549658325450bd9c10345e50b8545631f"
+    "b50649658345b504130640026366b60093055002a305b5040324050b37d5c5d39305852d228597000000e7806014e305"
+    "05ee1305040149662328a6100325460e22952326a6100345f60b230aa6100345b6049305500263e6a50013056002a305"
+    "a6040325c610832506118346f60b014697000000e780e01fe30005ea29452324a006032500051375052065dd49640345"
+    "a4048d456365b5006844232ea40e456513050580232aa40e416913050960b74908009386090493053002130600209304"
+    "002082960345b4049305600263e7a500496593057002a305b50423280004232a9004232a000c232c900c1305a05a232e"
+    "a006829949651305050f9385c902829523200054232c00562322005423240054130500022320a0302322003023240030"
+    "2326003005452324a05097000000e780c01c0325405f1365c500232aa05e0325803b33652501232ca03a056523200588"
+    "2322058837050010029501a02326a004032500041375051065dd8280411106c622c426c2c964fc442e84aa851385040e"
+    "414681460147829721c903a5040e6314850449658355c50e4146639ec502c165fd152322b0349305050e1305e50e03c6"
+    "0500938615002320c034b685e399a6fe03254034c96583d5e50e420541812d8d1335150011a00145b240224492444101"
+    "828041112304a10093568500a304d1009305a100135605012305c10013578501a305e1002306e100a306c1001306e100"
+    "2307d100a307a1001565130555552322a034280083460500130715002320d0343a85e319c7fe032540342d661306a6aa"
+    "2322c034100883c60500138715002320d034ba85e319c7fe832540344205c205c1814d8d856523a0a588410182800111"
+    "06ce22cc26ca4ac84ec652c456c2c96a83a48a0eb689328a2a8983a7ca04138404e013558400aa951305210009468146"
+    "0147829721c10355210093b5190033454501fd15b3f6a50083a7ca04b305240113977400418313858a11130600208297"
+    "11c90325403483552100420541812d8d13351500f2406244d2444249b249224a924a05618280011106ce22cc26ca4ac8"
+    "032500658325c06403260066936605082328d06493e605082326d064936606082320d06602c0824625476369d700a946"
+    "024705073ac00247e36cd7fe032980642328a0642326b0642320c0660565130525a0232aa05e02c0024505486369a800"
+    "0945824585052ec08245e3eca5fe0a84b705000409468d482547a947b704000137050010232cb05e02c6b2466368d800"
+    "b246850636c6b246e3ecc6fe232a105f02c6b2466368d700b246850636c6b246e3ecf6fe8326c05f2300d4000504a695"
+    "232ac05ee390a5fc02c63245854563e9a5000945b24585052ec6b245e3eca5fe232a005e374508009306050437450500"
+    "414637440500814582960345110083450100034621008346310022054d8d4206e206558e518d08c00345510083454100"
+    "137609082a062205d18d4d8d856523a2a5880345a1009305c003631db5000345b100930520096317b500374505008545"
+    "2302b500f2406244d244424905618280")
+STARTUP_PLAIN_SHA = "21bd9fb39a346f598ea6432c9d5845dd52d6f401f0c8f1ad161724b4b2cd3931"
+
+MODELS[MODEL_LITE] = "NYXI Warrior Lite"
+# startup-area layout per model: everything that differs
+CHAOS_FAMILY = {"stub": STUB, "startup": STARTUP, "sha": STARTUP_SHA, "mac": MAC_AT, "t82": T_82,
+                "info": T_INFO, "hdr100": T_HDR100, "epic": EPIC_WORDS}
+LITE_FAMILY = {"stub": STUB_PLAIN, "startup": STARTUP_PLAIN, "sha": STARTUP_PLAIN_SHA, "mac": LITE_MAC_AT,
+               "t82": LITE_T_82, "info": LITE_T_INFO, "hdr100": LITE_HDR100, "epic": LITE_EPIC}
+
+
+def family(model):
+    return LITE_FAMILY if bytes(model) == MODEL_LITE else CHAOS_FAMILY
+
+
+def slot_mac(slot):
+    """Bluetooth address in a startup slot (its place depends on the model named in the slot)."""
+    at = family(slot[0xC4:0xD4])["mac"]
+    return bytes(slot[at:at + 6])
+
+
 
 def region_info(flash, addr):
     """Firmware region at addr: (magic, data offset, data size, CRC16 of the plain data). Checks every block."""
@@ -225,10 +302,11 @@ def slot_data(flash, slot, model, version, mac):
     d = bytearray(0x3C0)
     d[0x00:0x40] = lfsr(bytes(rt), XAPP ^ (0x10001 * rtc))
     struct.pack_into("<H", d, 0x40, rtc)
-    d[0x42:0x80] = T_82
+    f = family(model)
+    d[0x42:0x80] = f["t82"]
     d[0x80:0xC0] = down_block(model, version)
-    d[0xC0:0xC0 + len(T_INFO)] = T_INFO
-    d[MAC_AT - 0x40:MAC_AT - 0x40 + 6] = mac
+    d[0xC0:0xC0 + len(f["info"])] = f["info"]
+    d[f["mac"] - 0x40:f["mac"] - 0x40 + 6] = mac
     return bytes(d)
 
 
@@ -246,14 +324,15 @@ def complete_trigger(model, version):
     The controller carries its own Bluetooth address into it and erases its old startup slot."""
     d = bytearray(0x3C0)
     d[0x80:0xC0] = down_block(model, version)
-    d[0xC0:0xC0 + len(T_INFO)] = T_INFO
-    slot = make_slot(STUB, bytes(d))
+    f = family(model)
+    d[0xC0:0xC0 + len(f["info"])] = f["info"]
+    slot = make_slot(f["stub"], bytes(d))
     regions = b"\xff" * FILLER
     crcs = [crc16(slot[:0x200]), crc16(slot[0x200:0x400]), crc16(regions), crc16(slot)]
-    epic = b"EPIC" + struct.pack("<I3I", 1, *EPIC_WORDS) + model + struct.pack("<I4H", 0, *crcs)
+    epic = b"EPIC" + struct.pack("<I3I", 1, *f["epic"]) + model + struct.pack("<I4H", 0, *crcs)
     h = bytearray(trigger_package(model)[:0x200])
     h[0x10:0x10 + len(epic)] = epic
-    h[0x100:0x100 + len(T_HDR100)] = T_HDR100
+    h[0x100:0x100 + len(f["hdr100"])] = f["hdr100"]
     struct.pack_into("<H", h, 0xFE, crc16(bytes(h[:0xFE])))
     return bytes(h) + regions + bytes(h) + slot
 
@@ -277,7 +356,8 @@ def give_back(path):
 class Log:
     def __init__(self, kind):
         stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
-        folder = os.getcwd()
+        folder = os.environ.get("NYXI_LOG_DIR") or os.getcwd()
+        os.makedirs(folder, exist_ok=True)
         if os.environ.get("PKEXEC_UID") and owner():        # started by the app: keep logs in the user's cache
             folder = os.path.join(owner()[2], ".cache", "nyxi-tool")
             os.makedirs(folder, exist_ok=True)
@@ -332,18 +412,21 @@ def enter(assume_yes, complete=False):
     name = MODELS.get(model)
     log(f"Controller in update mode on {node}: model ID {model.hex()} ({name or 'unknown'}), firmware {GU.vstr(ver)}")
     if not name:
-        sys.exit("Unknown model ID; this script only supports the NYXI Chaos and ECHTPower Wireless Pro.")
+        sys.exit("Unknown model ID; this script supports the NYXI Chaos, ECHTPower Wireless Pro and\n"
+                 "NYXI Warrior Lite.")
     if complete:
         pkg = complete_trigger(model, ver)
         slot = pkg[-0x1000:]
         h = pkg[:0x200]
         crcs = struct.unpack_from("<4H", h, 0x38)
-        checks = [("Turbo routine is the tested one", make_slot(STUB)[0x400:] == slot[0x400:]),
+        checks = [("recovery routine is the tested one", make_slot(family(model)["stub"])[0x400:] == slot[0x400:]),
                   ("chip ROM would accept the startup slot", rom_accepts(slot)),
                   ("checksums all correct (this update is meant to finish)",
                    crcs == (crc16(slot[:0x200]), crc16(slot[0x200:0x400]), crc16(pkg[0x200:0x200 + FILLER]), crc16(slot))),
                   ("header self-checksum", crc16(h[:0xFE]) == struct.unpack_from("<H", h, 0xFE)[0])]
     else:
+        if model == MODEL_LITE:
+            sys.exit("Use 'enter --complete' with the Warrior Lite. Nothing was sent.")
         pkg = trigger_package(model)
         slot = pkg[-0x1000:]
         checks = [("package is exactly the one tested in emulation", hashlib.sha256(pkg).hexdigest() == EXPECTED[name]),
@@ -456,9 +539,9 @@ def slots_report(log, img):
         code = s[0x400:]
         if s == ours:
             info[o] = "ours"
-        elif rom_accepts(s) and code == make_slot(STUB)[0x400:]:
+        elif rom_accepts(s) and code in (make_slot(STUB)[0x400:], make_slot(STUB_PLAIN)[0x400:]):
             info[o] = "ours+data"                     # Turbo routine from 'enter --complete'
-        elif rom_accepts(s) and code[:len(STARTUP)] and s[0x400:0x400 + 0x800] == make_slot(STARTUP)[0x400:0xC00]:
+        elif rom_accepts(s) and code in (make_slot(STARTUP)[0x400:], make_slot(STARTUP_PLAIN)[0x400:]):
             info[o] = "startup"                       # our startup routine running the firmware
         elif s == b"\xff" * 0x1000:
             info[o] = "empty"
@@ -580,6 +663,8 @@ def try_startup(assume_yes):
         log("   at 0x0. That is not the case here, so nothing is written.")
         log.close(); return
     vendor = img[0x1000:0x2000]
+    if vendor[0xC4:0xD4] == MODEL_LITE:
+        log("   Not for the Warrior Lite; nothing was written."); log.close(); return
     new = make_slot(STARTUP, vendor[0x40:0x400])
     checks = [("chip ROM would accept the new slot", rom_accepts(new)),
               ("firmware table, settings block and Bluetooth address copied unchanged", new[0x40:0x400] == vendor[0x40:0x400]),
@@ -624,7 +709,8 @@ def undo_startup(backup):
 # ------------------------------------------------------------------ rebuild after a complete trigger
 def find_stub_slot(img):
     for o in (0, 0x1000):
-        if rom_accepts(img[o:o + 0x1000]) and img[o + 0x400:o + 0x1000] == make_slot(STUB)[0x400:]:
+        if rom_accepts(img[o:o + 0x1000]) and img[o + 0x400:o + 0x1000] in (make_slot(STUB)[0x400:],
+                                                                             make_slot(STUB_PLAIN)[0x400:]):
             return o
     return None
 
@@ -655,7 +741,7 @@ def rebuild_with(log, dev, img, assume_yes):
         log(f"   Startup slot {t:#06x} is not empty; nothing was written.")
         return False
     down = img[s + 0xC0:s + 0x100]
-    model, ver, mac = down[4:20], struct.unpack_from("<H", down, 0x24)[0], img[s + MAC_AT:s + MAC_AT + 6]
+    model, ver, mac = down[4:20], struct.unpack_from("<H", down, 0x24)[0], slot_mac(img[s:s + 0x1000])
     log(f"Model ID {model.hex()} ({MODELS.get(model, 'unknown')}), firmware {GU.vstr(ver)}, "
         f"Bluetooth address {':'.join(f'{b:02X}' for b in mac)}")
     if model not in MODELS or mac in (bytes(6), b"\xff" * 6):
@@ -666,9 +752,10 @@ def rebuild_with(log, dev, img, assume_yes):
     except ValueError as e:
         log(f"   The firmware for slot {t:#06x} is not complete ({e}); nothing was written.")
         return False
-    new = make_slot(STARTUP, data)
+    f = family(model)
+    new = make_slot(f["startup"], data)
     checks = [("chip ROM would accept the new slot", rom_accepts(new)),
-              ("startup routine is the tested one", hashlib.sha256(STARTUP).hexdigest() == STARTUP_SHA),
+              ("startup routine is the tested one", hashlib.sha256(f["startup"]).hexdigest() == f["sha"]),
               ("every firmware block checked", True)]
     for text, good in checks:
         log(f"   [{' OK ' if good else 'FAIL'}] {text}")
@@ -679,9 +766,106 @@ def rebuild_with(log, dev, img, assume_yes):
         log("   Cancelled; nothing was written.")
         return False
     if write_slot(log, dev, t, new):
-        log("   Unplug, then turn the controller on normally. Turbo while plugging in = recovery mode.")
+        log("   Unplug, then turn the controller on normally."
+            + ("" if model == MODEL_LITE else " Turbo while plugging in = recovery mode."))
         return True
     return False
+
+
+# ------------------------------------------------------------------ repair (stuck in recovery mode)
+BANK_OF = {0: 0x2000, 0x1000: 0x80000}
+KEEP_LIVE = (0x7B000, 0x7C000), (0xFB000, 0x100000)   # back-button macros, settings and pairings
+
+
+def bootable_image(bk):
+    """The backup made startable: (image, what was done). Raises ValueError if it has no complete firmware.
+    A slot counts if the chip accepts it, it is not our Turbo routine, and its firmware checks out."""
+    stub = find_stub_slot(bk)
+    for o in (0, 0x1000):
+        if o == stub or BT.check_boot_area(bk[o:o + 0x1000]):
+            continue
+        try:
+            firmware_extent(bk, BANK_OF[o])
+        except ValueError:
+            continue
+        return bytes(bk), f"startup slot {o:#06x} and its firmware are complete; used as they are"
+    if stub is not None:
+        t = 0x1000 - stub
+        down = bk[stub + 0xC0:stub + 0x100]
+        model, ver = bytes(down[4:20]), struct.unpack_from("<H", down, 0x24)[0]
+        mac = slot_mac(bk[stub:stub + 0x1000])
+        if model in MODELS and mac not in (bytes(6), b"\xff" * 6):
+            new = make_slot(family(model)["startup"], slot_data(bk, t, model, ver, mac))   # raises ValueError if incomplete
+            img = bytearray(bk)
+            img[t:t + 0x1000] = new
+            return bytes(img), f"startup slot {t:#06x} generated for the firmware (backup taken in recovery mode)"
+    raise ValueError("no complete firmware with a usable startup slot in this backup")
+
+
+def own_mac(img):
+    for o in (0, 0x1000):
+        s = img[o:o + 0x1000]
+        if s[0xC0:0xC4] == bytes([0xC4, 0xCF, 0xD7, 0xCE]):
+            m = slot_mac(s)
+            if m not in (bytes(6), b"\xff" * 6):
+                return m
+    return None
+
+
+def repair(backup, assume_yes, everything=False):
+    """Controller stuck in recovery mode (a cut-off or bad update): write the firmware and startup area
+    from a backup, so it starts again. The controller's settings and pairings stay unless everything."""
+    log = Log("repair")
+    with open(backup, "rb") as f:
+        bk = f.read()
+    log(f"Backup {backup}: {len(bk)} bytes, SHA-256 {hashlib.sha256(bk).hexdigest()}")
+    try:
+        target, how = bootable_image(bk)
+    except ValueError as e:
+        log(f"   [FAIL] {e}. Choose another backup; nothing was written.")
+        log.close(); sys.exit(1)
+    log(f"   [ OK ] {how}")
+    node = BT.find()
+    if not node:
+        log("   No 'Generic Bootloader' drive: the controller is not in recovery mode (hold Turbo while "
+            "plugging in, if Turbo recovery is installed).")
+        log.close(); sys.exit(1)
+    dev, size = BT.connect(node)
+    if size != len(target):
+        log(f"   [FAIL] the backup is {len(target)} bytes but the flash is {size}; nothing was written.")
+        log.close(); sys.exit(1)
+    log("Reading the controller's flash ...")
+    live = BT.read_stable(dev, 0, size)
+    a, b = own_mac(live), own_mac(target)
+    if a and b and a != b:
+        log(f"   [FAIL] the backup is from another controller (Bluetooth address {b.hex(':')}, this one "
+            f"{a.hex(':')}); nothing was written.")
+        log.close(); sys.exit(1)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    before = os.path.join(os.path.dirname(log.path), f"flash-before-repair-{stamp}.bin")
+    BT.save_file(before, live)
+    give_back(before)
+    log(f"   [ OK ] current flash saved first: {before}")
+    keep = (lambda o: False) if everything else (lambda o: any(lo <= o < hi for lo, hi in KEEP_LIVE))
+    todo = BT.write_order(o for o in range(0, size, 0x1000)
+                          if not keep(o) and live[o:o + 0x1000] != target[o:o + 0x1000])
+    if not todo:
+        log("   The firmware and startup area already match; nothing to write. If it still starts in recovery")
+        log("   mode, unplug it, make sure it is off and plug it in again without holding Turbo.")
+        log.close(); return
+    log(f"{len(todo)} sector(s) of 4 KB to write" + ("" if everything else
+        " (settings, pairings and back-button macros are kept as they are on the controller)") + ".")
+    if not assume_yes and input("Type 'repair' to write them: ").strip() != "repair":
+        log("   Cancelled; nothing was written."); log.close(); return
+    for n, o in enumerate(todo, 1):
+        if not BT.write_sector(dev, o, target[o:o + 0x1000]):
+            log(f"\n   [FAIL] {o:#x} did not verify after 3 tries. The recovery loader is still there: unplug,")
+            log("   plug it in again (it stays in recovery mode) and run the repair again.")
+            log.close(); sys.exit(1)
+        print(f"\r   written {n}/{len(todo)}", end="", flush=True)
+    print()
+    log("   [ OK ] repaired and verified. Unplug the controller, then turn it on normally.")
+    log.close()
 
 
 def make_factory(source, assume_yes):
@@ -711,7 +895,7 @@ def make_factory(source, assume_yes):
     if cur is None:
         sys.exit("No startup slot with the vendor's own startup code on this controller. Nothing was written.")
     down = img[cur + 0xC0:cur + 0x100]
-    model, mac = down[4:20], img[cur + MAC_AT:cur + MAC_AT + 6]
+    model, mac = down[4:20], slot_mac(img[cur:cur + 0x1000])
     ver = 100
     # Like a factory unit: the controller's own (vendor) startup code from slot {cur}, with a firmware
     # table for bank A. No Turbo routine anywhere, nothing in slot 0x1000 or bank B.
@@ -762,6 +946,9 @@ def main():
     p.add_argument("--rebuild", action="store_true", help="after 'enter --complete': also write the startup slot")
     p.add_argument("--replace", action="store_true", help="replace FILE if it exists (only once the new copy is complete)")
     p = sub.add_parser("leave"); p.add_argument("--backup", required=True)
+    p = sub.add_parser("repair", help="stuck in recovery mode: write firmware and startup area from a backup")
+    p.add_argument("--backup", required=True); p.add_argument("--yes", action="store_true")
+    p.add_argument("--everything", action="store_true", help="also put back the backup's settings and pairings")
     p = sub.add_parser("try-startup", help="test our own startup routine on this controller")
     p.add_argument("--yes", action="store_true")
     p = sub.add_parser("undo-startup", help="put the original startup slot back")
@@ -780,12 +967,18 @@ def main():
         dump(a.file, a.leave, a.keep, a.rebuild, a.replace)
     elif a.cmd == "leave":
         leave(a.backup)
+    elif a.cmd == "repair":
+        repair(a.backup, a.yes, a.everything)
     elif a.cmd == "try-startup":
         try_startup(a.yes)
     elif a.cmd == "undo-startup":
         undo_startup(a.backup)
     else:
         for model, name in MODELS.items():
+            if name not in EXPECTED:
+                pkg = complete_trigger(model, 100)
+                print(f"{name}: {len(pkg)} bytes, ROM accepts slot: {rom_accepts(pkg[-0x1000:])}")
+                continue
             pkg = trigger_package(model)
             print(f"{name}: {len(pkg)} bytes, matches tested package: "
                   f"{hashlib.sha256(pkg).hexdigest() == EXPECTED[name]}, ROM accepts slot: {rom_accepts(pkg[-0x1000:])}")

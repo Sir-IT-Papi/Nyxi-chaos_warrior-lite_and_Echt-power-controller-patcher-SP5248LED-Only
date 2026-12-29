@@ -14,6 +14,30 @@ PY="${PYTHON:-python3}"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
+# install command for python3 / tk / polkit on this distribution
+hint() {
+    local what="$1"
+    if command -v pacman >/dev/null; then
+        case $what in python3) echo "sudo pacman -S python tk";; tk) echo "sudo pacman -S tk";; polkit) echo "sudo pacman -S polkit";; esac
+    elif command -v apt >/dev/null; then
+        case $what in python3) echo "sudo apt install python3 python3-tk";; tk) echo "sudo apt install python3-tk";; polkit) echo "sudo apt install pkexec";; esac
+    elif command -v dnf >/dev/null; then
+        case $what in python3) echo "sudo dnf install python3 python3-tkinter";; tk) echo "sudo dnf install python3-tkinter";; polkit) echo "sudo dnf install polkit";; esac
+    elif command -v zypper >/dev/null; then
+        case $what in python3) echo "sudo zypper install python3 python3-tk";; tk) echo "sudo zypper install python3-tk";; polkit) echo "sudo zypper install polkit";; esac
+    elif command -v xbps-install >/dev/null; then
+        case $what in python3) echo "sudo xbps-install python3 python3-tkinter";; tk) echo "sudo xbps-install python3-tkinter";; polkit) echo "sudo xbps-install polkit";; esac
+    elif command -v apk >/dev/null; then
+        case $what in python3) echo "sudo apk add python3 py3-tkinter";; tk) echo "sudo apk add py3-tkinter";; polkit) echo "sudo apk add polkit";; esac
+    elif command -v emerge >/dev/null; then
+        case $what in python3) echo "sudo emerge dev-lang/python (with the tk USE flag)";; tk) echo "enable the tk USE flag for dev-lang/python";; polkit) echo "sudo emerge sys-auth/polkit";; esac
+    elif command -v rpm-ostree >/dev/null; then
+        echo "use the portable program (NYXI_Chaos_Tool) instead; it needs nothing installed"
+    else
+        echo "install $what with your package manager"
+    fi
+}
+
 if [ "${1:-}" = "--remove" ]; then
     rm -rf "$DEST" "$DESKTOP_FILE" "$ICONS/nyxi-tool.png"
     desk="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
@@ -25,7 +49,7 @@ fi
 
 # ---- prerequisites: Python 3.9+ with Tk
 if ! command -v "$PY" >/dev/null; then
-    say "python3 is not installed.  Arch: sudo pacman -S python tk   Debian/Ubuntu: sudo apt install python3 python3-tk"
+    say "python3 is not installed: $(hint python3)"
     exit 1
 fi
 if ! "$PY" -c 'import sys; assert sys.version_info >= (3, 9)' 2>/dev/null; then
@@ -33,7 +57,7 @@ if ! "$PY" -c 'import sys; assert sys.version_info >= (3, 9)' 2>/dev/null; then
     exit 1
 fi
 if ! "$PY" -c 'import tkinter' 2>/dev/null; then
-    say "Python's Tk support is missing.  Arch: sudo pacman -S tk   Debian/Ubuntu: sudo apt install python3-tk"
+    say "Python's Tk support is missing: $(hint tk)"
     exit 1
 fi
 PYPATH="$(command -v "$PY")"
@@ -76,5 +100,5 @@ say "Installed. Open your app menu and click \"NYXI Chaos Tool\"."
 echo "  Files: $DEST"
 echo "  Update: run this script again from a newer download.  Remove: bash install-linux.sh --remove"
 if ! command -v pkexec >/dev/null; then
-    echo "  Note: flashing asks for your password through pkexec (Arch: sudo pacman -S polkit)."
+    echo "  Note: flashing asks for your password through pkexec, which is missing: $(hint polkit)"
 fi

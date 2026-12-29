@@ -60,7 +60,7 @@ struct cfg {
     uint8_t still_gyro;         /* gyro zeroing: max gyro spread (counts) that counts as still, 0 = off */
     uint8_t still_accel;        /* max accelerometer spread, in units of 4 counts */
     uint8_t max_bias;           /* largest offset accepted, in units of 2 counts */
-    uint8_t flags;              /* bit 0: PS4 mode on; bit 1: keep ring colours (ignore light bar) */
+    uint8_t flags;              /* bit 0: PS4 mode on; bit 1: keep ring colours (ignore light bar); bit 2: D-pad profiles */
     uint8_t lb_scale;           /* light bar brightness 1-255, 0 = follow ring brightness */
     uint8_t low_batt;           /* low-battery warning below 3000 + 4 * this mV, 0 = off */
     uint8_t rate_div;           /* send a report every N ticks of 5 ms (0/1 = 200 Hz, 2 = 100 Hz) */
@@ -334,9 +334,11 @@ static void low_pulse(int *saved)
 /* Before the ring LEDs are sent out (every 5 ms, all modes): the PS4 light bar while a game
  * sets it, and the low-battery pulse. Returns 1 if it changed the ring; the hook then puts the
  * firmware's own colours back right after they are sent, so its ring state is never touched. */
+void prof_tick(void);                    /* modes.c */
 int ds4_led(void)
 {
     int saved = 0;
+    if (CFG.flags & 4) prof_tick();      /* D-pad profiles (modes.c) */
     fx_draw(&saved);                     /* animated preset (fx.c); the light bar and the
                                             low-battery pulse below take priority over it */
     if (R8(MODE) == 1 && R8(LINK) == 3) {

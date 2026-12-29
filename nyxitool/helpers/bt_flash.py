@@ -14,7 +14,16 @@ The helper below is that project's dl_blob, patched for EPIC chips: USB transfer
 this ROM's routines (0x82816 / 0x8268A), flash chip-select via ROM 0x84084 / 0x84088, pin
 remapping disabled, code-key query removed.
 """
-import argparse, base64, ctypes, errno, fcntl, glob, os, struct, sys, time
+import argparse, base64, ctypes, errno, glob, importlib.util, os, struct, sys, time
+
+WIN = sys.platform == "win32"
+if WIN:                                      # Windows: SCSI commands through winstor.py (same folder)
+    _spec = importlib.util.spec_from_file_location(
+        "winstor", os.path.join(os.path.dirname(os.path.abspath(__file__)), "winstor.py"))
+    winstor = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(winstor)
+else:
+    import fcntl
 
 HELPER = base64.b64decode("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")
 
@@ -101,6 +110,14 @@ RETRY_OPS, RETRIES = (0x01, 0x02, 0x03), 3
 class Dev:
     def __init__(self, node):
         self.node = node
+        if WIN:
+            try:
+                self.disk = winstor.Disk(node)
+            except PermissionError as e:
+                raise Failed(str(e)) from None
+            except winstor.ScsiFailed as e:
+                raise Gone(str(e)) from None
+            return
         try:
             self.fd = os.open(node, os.O_RDWR | os.O_NONBLOCK)
         except PermissionError:
@@ -108,6 +125,9 @@ class Dev:
         except OSError as e:
             raise Gone(f"could not open {node}: {e.strerror}") from None
     def close(self):
+        if WIN:
+            self.disk.close()
+            return
         try:
             os.close(self.fd)
         except OSError:
@@ -126,6 +146,16 @@ class Dev:
                 time.sleep(0.2 * (attempt + 1))
     def _cmd(self, op, arg1, arg2, arg3, recv, send, timeout_ms):
         cdb = b"\xfc" + struct.pack(">BIBH", op, arg1, arg2, arg3)
+        if WIN:
+            n = len(send) if send is not None else recv
+            try:
+                r = self.disk.scsi(cdb, "out" if send is not None else ("in" if recv else None), n,
+                                   send, timeout_ms)
+            except winstor.ScsiFailed as e:
+                if e.gone:
+                    raise Gone(f"command {op:#04x}: the controller disconnected ({e})") from None
+                raise Failed(f"command {op:#04x}: {e}") from None
+            return r[:recv] if recv else None
         cbuf = ctypes.create_string_buffer(cdb, len(cdb))
         n = len(send) if send is not None else recv
         buf = ctypes.create_string_buffer(send, n) if send is not None else ctypes.create_string_buffer(max(n, 1))
@@ -148,6 +178,9 @@ class Dev:
 SYSFS = os.environ.get("SYSFS", "/sys")      # test hook: point at a fake sysfs tree
 
 def find():
+    if WIN:
+        found = winstor.find("Generic", "Bootloader")
+        return found[0] if found else None
     for sb in sorted(glob.glob(SYSFS + "/block/sd*")):
         try:
             v = open(sb + "/device/vendor").read().strip(); m = open(sb + "/device/model").read().strip()
@@ -267,7 +300,7 @@ def main():
 
     node = a.dev or find()
     if not node:
-        sys.exit("No 'Generic Bootloader' device found (check: lsblk -o NAME,VENDOR,MODEL)")
+        sys.exit("No 'Generic Bootloader' device found" + ("" if WIN else " (check: lsblk -o NAME,VENDOR,MODEL)"))
     print("Device:", node)
     dev, size = connect(node)
 

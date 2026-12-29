@@ -17,8 +17,8 @@ out = subprocess.run([sys.executable, os.path.join(HERE, "pack.py")], check=True
 regions = [(int(a, 16), h) for kind, a, h in (l.split() for l in out.splitlines() if l.startswith("region "))]
 tramp = next(l.split()[2] for l in out.splitlines() if l.startswith("tramp "))
 syms = {n: int(a, 16) for _, n, a in (l.split() for l in out.splitlines() if l.startswith("sym "))}
-if syms["CFG"] != pack.CFG_ADDR or syms["FX"] != pack.CFG_ADDR + 16:
-    sys.exit("update_app: the settings block moved; the app expects CFG at 0x10011094 and FX right after")
+if syms["CFG"] != pack.CFG_ADDR or syms["FX"] != pack.CFG_ADDR + 16 or syms["BACK"] != pack.CFG_ADDR + 336:
+    sys.exit("update_app: the settings block moved; the app expects CFG at 0x10011094, FX right after, BACK at +336")
 
 lines = ["# >>> ds4 build (asm/ds4/update_app.py writes this block; do not edit by hand)", "DS4_CODE = ["]
 lines += [f'    (0x{a:08X}, "{h}"),' for a, h in regions]

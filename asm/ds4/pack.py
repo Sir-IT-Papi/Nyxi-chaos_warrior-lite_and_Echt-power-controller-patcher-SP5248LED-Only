@@ -18,17 +18,23 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_ADDR = 0x10011094
 REGIONS = [                     # (start, size); the first one holds the settings block
+    # 0x1002A12C: the gap starts 8 bytes earlier, but then fx_steps -> mix is just out of reach of a short jump
     (0x10011094, 0x16C), (0x10017FF4, 0x1D8), (0x10029A34, 0x1CC), (0x10029C48, 0x1B8),
     (0x10029E50, 0x1B0), (0x1002A498, 0x168), (0x1003BCAC, 0x14C), (0x10045EC0, 0x140),
-    (0x10017D68, 0x94), (0x1001BD98, 0x64), (0x1001BF80, 0x78), (0x1002A124, 0xD8),
+    (0x10017D68, 0x94), (0x1001BD98, 0x64), (0x1001BF80, 0x78), (0x1002A12C, 0xD0),
     (0x1002A2AC, 0x4C), (0x1002A314, 0xE8), (0x1003BB14, 0xE8), (0x100401A4, 0x58),
     (0x10046118, 0xE0), (0x1002A6C4, 0x38), (0x1002A9C8, 0x34), (0x1000CE60, 0xA0),
     (0x1000CF18, 0xE0), (0x10010354, 0xA8),
+    (0x1000F6F0, 0x2C), (0x10023D9C, 0x20), (0x10023ED8, 0x20), (0x100245CC, 0x30), (0x1002465C, 0x20),
+    (0x1002A660, 0x1C), (0x1003D324, 0x18), (0x10010CD4, 0x124),
+    (0x10040310, 0x70), (0x1000CD90, 0x70), (0x10000050, 0x1A8),
+    (0x10010F4C, 0xB4),         # behind the per-LED preset code and table (features.PERLED_SNAP)
 ]
 CC = ["clang", "--target=riscv32", "-march=rv32imc", "-mabi=ilp32", "-Oz", "-ffreestanding", "-fno-builtin",
-      "-nostdlib", "-mno-relax", "-fno-jump-tables", "-mcmodel=medany", "-ffunction-sections",
+      "-nostdlib", "-mrelax", "-fno-jump-tables", "-mcmodel=medany", "-ffunction-sections",
       "-fdata-sections", "-c"]
-SYMS = ["get_hook", "out_hook", "led_hook", "spi_hook", "ds4_report", "swap_hook", "cap_changed", "cap_same", "swap_now"]
+SYMS = ["get_hook", "out_hook", "led_hook", "spi_hook", "ds4_report", "swap_hook", "cap_changed", "cap_same", "swap_now",
+        "route", "prof_tick", "back_hook", "start_hook", "round_sticks", "SWITCH_NAME"]
 TRAMP_AT = 0x53F98
 
 
@@ -68,18 +74,38 @@ def main():
                 if name in seen:
                     sys.exit(f"pack: section {name} appears twice; give the functions unique names")
                 seen.add(name)
-                if name not in (".cfg", ".cfg.fx"):
+                if name not in (".cfg", ".cfg.fx", ".cfg.back"):
                     items.append((name, size, align))
-        fixed = [n for n in (".cfg", ".cfg.fx") if n in seen]
-        if fixed != [".cfg", ".cfg.fx"]:
+        fixed = [n for n in (".cfg", ".cfg.fx", ".cfg.back") if n in seen]
+        if fixed != [".cfg", ".cfg.fx", ".cfg.back"]:
             sys.exit("pack: the settings sections .cfg and .cfg.fx are missing")
+
+        # Calls between our functions become 4-byte jal after linker relaxation (everything lies
+        # within 1 MB of everything else), so take each section's size from a trial link.
+        trial = os.path.join(d, "trial.ld")
+        # each section 4 KB from the next, so no call is short enough for a 2-byte c.jal: the sizes
+        # measured are then never smaller than in the real layout
+        body = [f"  .t{i} {CFG_ADDR + 0x1000 * i:#x} : {{ KEEP(*({n})) }}" for i, (n, _, _) in enumerate(items)]
+        open(trial, "w").write("SECTIONS {\n  .cfg 0x10000000 : { KEEP(*(.cfg)) KEEP(*(.cfg.fx)) KEEP(*(.cfg.back)) }\n"
+                               + "\n".join(body) + "\n  /DISCARD/ : { *(.comment) *(.riscv.attributes) *(.note*) }\n}\n")
+        mapf = os.path.join(d, "trial.map")
+        run("riscv64-unknown-elf-ld", "-m", "elf32lriscv", "--relax", "-T", trial, "-Map", mapf,
+            "--defsym=GET_CONT=0x1000A0FC", "--defsym=GET_SEND=0x1000A0A8", *objs, "-o", os.path.join(d, "t.elf"))
+        relaxed, txt = {}, open(mapf).read()
+        for m in re.finditer(r"^ (\.\S+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+\S+\.o$", txt, re.M):
+            relaxed[m.group(1)] = relaxed.get(m.group(1), 0) + int(m.group(3), 16)
+        items = [(n, relaxed.get(n, s), a) for n, s, a in items]
+        if os.environ.get("PACK_SIZES"):
+            for n, s, a in sorted(items, key=lambda x: -x[1]):
+                print(f"size {s} {n}", file=sys.stderr)
+            print("total", sum(s for _, s, _ in items), "regions", sum(s for _, s in REGIONS) - 16 - 320 - 16 - 0, file=sys.stderr)
 
         # best fit, largest first; region 0 starts after the settings block
         fill = []
         for start, size in REGIONS:
             fill.append({"start": start, "end": start + size, "at": start, "names": []})
-        cfg_sizes = {n: s for o in objs for n, s, _ in sections(o) if n in (".cfg", ".cfg.fx")}
-        fill[0]["at"] += cfg_sizes[".cfg"] + cfg_sizes[".cfg.fx"]
+        cfg_sizes = {n: s for o in objs for n, s, _ in sections(o) if n in (".cfg", ".cfg.fx", ".cfg.back")}
+        fill[0]["at"] += cfg_sizes[".cfg"] + cfg_sizes[".cfg.fx"] + cfg_sizes[".cfg.back"]
         for name, size, align in sorted(items, key=lambda x: -x[1]):
             best = None
             for r in fill:
@@ -98,7 +124,7 @@ def main():
         for i, r in enumerate(fill):
             body = " ".join(f"KEEP(*({n}))" for n in r["names"])
             if i == 0:
-                body = "KEEP(*(.cfg)) KEEP(*(.cfg.fx)) " + body
+                body = "KEEP(*(.cfg)) KEEP(*(.cfg.fx)) KEEP(*(.cfg.back)) " + body
             if body.strip():
                 script.append(f"  .r{i} {r['start']:#x} : {{ {body} }}")
         script.append("  /DISCARD/ : { *(.comment) *(.riscv.attributes) *(.note*) }")
@@ -106,7 +132,7 @@ def main():
         ld = os.path.join(d, "pack.ld")
         open(ld, "w").write("\n".join(script) + "\n")
         elf = os.path.join(d, "ds4.elf")
-        run("riscv64-unknown-elf-ld", "-m", "elf32lriscv", "-T", ld, "--defsym=GET_CONT=0x1000A0FC",
+        run("riscv64-unknown-elf-ld", "-m", "elf32lriscv", "--relax", "-T", ld, "--defsym=GET_CONT=0x1000A0FC",
             "--defsym=GET_SEND=0x1000A0A8", *objs, "-o", elf)
 
         # the linker must have put everything exactly where we planned, inside its region
@@ -140,7 +166,7 @@ def main():
             f"--defsym=LED_HOOK={nm['led_hook']:#x}", f"--defsym=SPI_HOOK={nm['spi_hook']:#x}", to, "-o", te)
         run("riscv64-unknown-elf-objcopy", "-O", "binary", te, tb)
         print(f"tramp {TRAMP_AT:#x} {open(tb, 'rb').read().hex()}")
-        for s in SYMS + ["CFG", "FX"]:
+        for s in SYMS + ["CFG", "FX", "BACK"]:
             print(f"sym {s} {nm[s]:#010x}")
         free = sum(r["end"] - r["at"] for r in fill)
         print(f"free {free}", file=sys.stderr)

@@ -64,7 +64,7 @@ class WithFirmware(unittest.TestCase):
     def test_stock_rebuild_is_identical(self):
         off = F.default_config("ech")
         off.update(battery_meter=False, charger_nyxi=False, xbox_rumble_fix=False,
-                   _stock_switch=True, version="1.05")
+                   _stock_switch=True, version="1.05", stick_shape="stock")
         off["ring_profiles"]["enabled"] = False
         off["power_on"] = {"none": "switch", "buttons": {"x": "xbox", "y": "generic"}}
         code, ver, model, _ = F.apply(self.code, off)
@@ -77,7 +77,7 @@ class WithFirmware(unittest.TestCase):
         pkg = fw.rebuild(self.src, code, model, ver)
         self.assertTrue(all(ok for ok, _ in fw.verify(pkg)))
         self.assertEqual(fw.code_of(pkg), code)
-        self.assertEqual(len(changes), 42)
+        self.assertEqual(len(changes), 57)
         at = lambda a, n: bytes(code[a - F.BASE:a - F.BASE + n])
         for addr, _old, new in (F.SWITCH_LAYOUT, F.SWITCH_FACTORY_CAL):        # stock in every build
             self.assertEqual(at(addr, len(new) // 2), bytes.fromhex(new))
@@ -109,7 +109,7 @@ class WithFirmware(unittest.TestCase):
         for (a, n), (b, _) in zip(spans, spans[1:]):
             self.assertLessEqual(a + n, b, "regions overlap")
         for addr, n in F.DS4_HOLES:                             # clear of every other code the app writes
-            for other, m in ((F.METER_CODE[0], 120), (F.IDLE_ADDR, 24), (F.PERLED_CODE_ADDR, F.PERLED_SPACE),
+            for other, m in ((F.METER_CODE[0], 120), (F.IDLE_ADDR, 24), (F.PERLED_CODE_ADDR, F.PERLED_SNAP[0] + len(F.PERLED_SNAP[1]) // 2 - F.PERLED_CODE_ADDR),
                              (F.RING_CODE_ADDR, len(F.RING_CODE) // 2), (F.MODE_CODE_ADDR, 0x90),
                              (F.DS4_TRAMP[0], len(F.DS4_TRAMP[1]) // 2)):
                 self.assertTrue(addr + n <= other or other + m <= addr, (hex(addr), hex(other)))
@@ -174,8 +174,9 @@ class WithFirmware(unittest.TestCase):
 
     def test_ds4_mode(self):
         import struct
-        for names, order in (({"enabled": False, "xbox": "", "generic": ""}, "rgb"),
-                             ({"enabled": True, "xbox": "My Pad", "generic": "Chaos G"}, "grb")):
+        for names, order in ((dict(on=dict(generic=False, xbox=False, switch=False, ps4=False), xbox="", generic="", switch="", ps4=""), "rgb"),
+                             (dict(on=dict(generic=True, xbox=True, switch=True, ps4=False), xbox="My Pad", generic="Chaos G",
+                                   switch="My Switch Pad", ps4="x"), "grb")):
             cfg = F.default_config()
             cfg.update(ds4=True, names=names, color_order=order)
             code, ver, model, ch = F.apply(self.code, cfg, log=lambda *a: None)
@@ -186,15 +187,16 @@ class WithFirmware(unittest.TestCase):
             self.assertEqual(at(0x1004BC0A, 2) + at(0x1004BC10, 2), bytes.fromhex("054c05c4"))
             self.assertEqual(at(F.DS4_CFG_ADDR, 3), bytes([0, 1, 2] if order == "rgb" else [1, 0, 2]))
             self.assertEqual(at(F.GENERIC_NAME_ADDR, 20), b"Wireless Controller\0")
-            if names["enabled"]:
-                self.assertEqual(got["names"]["xbox"], "My Pad")
+            if names["on"]["xbox"]:
+                self.assertEqual((got["names"]["xbox"], got["names"]["switch"]), ("My Pad", "My Switch Pad"))
+            self.assertEqual(got["names"]["on"], names["on"])
             rec = F.ds4_hid_record()
             self.assertEqual(rec[0], 0x36)
             n = struct.unpack(">H", rec[1:3])[0] + 3
             self.assertTrue(n <= len(rec) and not any(rec[n:]))
             self.assertIn(F.DS4_DESCRIPTOR, rec)
             back, undone = F.to_stock(code)
-            if not names["enabled"]:
+            if not names["on"]["xbox"]:
                 self.assertEqual(back, self.code)
             pkg = fw.rebuild(self.src, code, model, ver, own_startup=True, stamp=2)
             self.assertTrue(all(ok for ok, _ in fw.verify(pkg)))
@@ -325,11 +327,13 @@ class WithFirmware(unittest.TestCase):
         cfg["preset_leds"]["enabled"][2] = True
         cfg["preset_leds"]["leds"][2] = ["ff0000", "0000ff", "ff0000", "0000ff"]
         cfg["battery_levels"] = [66, 58, 48]
-        cfg["names"] = {"enabled": True, "xbox": "My Pad", "generic": "Chaos G"}
+        cfg["names"] = F.normalize(F.merge(F.default_config(), {"names": {"enabled": True, "xbox": "My Pad", "generic": "Chaos G"}}))["names"]
+        cfg.update(dead_zone="4", full_tilt="98")
         code, _, _, _ = F.apply(self.code, cfg, log=lambda *a: None)
         got, _ = F.read_settings(code)
         for k in ("palette", "ring_profiles", "power_on", "battery_levels", "names"):
-            self.assertEqual(got[k], cfg[k], k)
+            self.assertEqual(dict(cfg[k], **got[k]) if k == "names" else got[k], cfg[k], k)
+        self.assertEqual([got[k] for k in ("stick_shape", "dead_zone", "full_tilt")], ["round", "4", "98"])
         self.assertEqual(got["preset_leds"]["leds"][2], cfg["preset_leds"]["leds"][2])
 
     def test_build_stamp(self):
@@ -362,6 +366,8 @@ class Recovery(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("recovery_mode", path)
         rm = importlib.util.module_from_spec(spec); spec.loader.exec_module(rm)
         for model, name in rm.MODELS.items():
+            if model == rm.MODEL_LITE:              # only the update that finishes; its slot is checked in test_lite
+                continue
             pkg = rm.trigger_package(model)
             self.assertEqual(hashlib.sha256(pkg).hexdigest(), rm.EXPECTED[name])
             self.assertTrue(rm.rom_accepts(pkg[-0x1000:]))

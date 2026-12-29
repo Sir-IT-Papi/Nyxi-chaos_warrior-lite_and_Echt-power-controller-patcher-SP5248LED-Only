@@ -2,17 +2,20 @@
 
     nyxi-tool                         start the app
     nyxi-tool build SOURCE OUT [--config settings.json] [--target chaos|ech]
-    nyxi-tool defaults [--target chaos|ech]      print default settings as JSON
+    nyxi-tool defaults [--target chaos|ech|lite]     print default settings as JSON
     nyxi-tool extract-code SOURCE OUT [--split]  write the decrypted firmware code (for study)
 """
 import argparse
 import json
 import sys
 
-from . import features as F, fw
+from . import features as F, fw, lite
 
 
 def cli(argv):
+    if argv[:1] == ["--run-helper"] and len(argv) >= 2:      # the portable program, started as root
+        from . import runner
+        runner.helper_main(argv[1], argv[2:])
     ap = argparse.ArgumentParser(prog="nyxi-tool")
     sub = ap.add_subparsers(dest="cmd")
     b = sub.add_parser("build", help="build an updater from the official one, without the GUI")
@@ -21,7 +24,7 @@ def cli(argv):
     b.add_argument("--config", help="settings JSON (from the app's File > Save settings)")
     b.add_argument("--target", choices=["chaos", "ech"])
     d = sub.add_parser("defaults", help="print the default settings")
-    d.add_argument("--target", choices=["chaos", "ech"], default="chaos")
+    d.add_argument("--target", choices=["chaos", "ech", "lite"], default="chaos")
     x = sub.add_parser("extract-code", help="write the decrypted firmware code, e.g. to study it in Ghidra")
     x.add_argument("source", help="full backup (.bin, 1 MB), official updater .exe, or package .bin")
     x.add_argument("out", help="where to write the code (loads at 0x10000000)")
@@ -29,7 +32,7 @@ def cli(argv):
                    help="also write the three blocks that run from RAM (see tools/firmware-map)")
     a = ap.parse_args(argv)
     if a.cmd == "defaults":
-        print(json.dumps(F.default_config(a.target), indent=2))
+        print(json.dumps(lite.default_config() if a.target == "lite" else F.default_config(a.target), indent=2))
         return 0
     if a.cmd == "extract-code":
         raw = open(a.source, "rb").read()
@@ -48,16 +51,13 @@ def cli(argv):
         if a.split:
             import os
             base = os.path.splitext(a.out)[0]
-            for name, lo, hi in (("ram_14400", 0x200, 0x3C00), ("ram_50000", 0x3C00, 0x7C00),
-                                 ("ram_54000", 0x7C00, 0xA000)):
+            b1, b2, b3 = (0x3E00, 0x7E00, 0xA600) if lite.is_lite(src) else (0x3C00, 0x7C00, 0xA000)
+            for name, lo, hi in (("ram_14400", 0x200, b1), ("ram_50000", b1, b2), ("ram_54000", b2, b3)):
                 with open(f"{base}_{name}.bin", "wb") as fh:
                     fh.write(code[lo:hi])
                 print(f"[ OK ] wrote {base}_{name}.bin")
         return 0
     if a.cmd == "build":
-        cfg = F.load_config(a.config) if a.config else F.default_config(a.target or "chaos")
-        if a.target:
-            cfg["target"] = a.target
         raw = open(a.source, "rb").read()
         if len(raw) == fw.FLASH_SIZE and b"FOT\x00" not in raw[:0x1000]:
             findings, plan = fw.check_backup(raw)
@@ -69,10 +69,30 @@ def cli(argv):
             src, _ = fw.package_from_backup(raw)
         else:
             src = fw.load(raw)
-        code, undone = F.to_stock(fw.code_of(src))
+        is_lite = lite.is_lite(src)
+        if is_lite:
+            cfg = lite.default_config()
+            if a.config:
+                with open(a.config, encoding="utf-8") as fh:
+                    raw_cfg = json.load(fh)
+                if raw_cfg.get("target") != "lite":
+                    raise fw.FirmwareError("these settings are for the Chaos/ECHTPower, not the Warrior Lite")
+                cfg.update({k: v for k, v in raw_cfg.items() if k in lite.DEFAULTS})
+            if a.target:
+                raise fw.FirmwareError("--target is only for the Chaos/ECHTPower; this is Warrior Lite firmware")
+        else:
+            cfg = F.load_config(a.config) if a.config else F.default_config(a.target or "chaos")
+            if a.target:
+                cfg["target"] = a.target
+        code, undone = (lite if is_lite else F).to_stock(fw.code_of(src))
         build = fw.identify(code)
         print(f"source: {build}" + (" (changes from an earlier build undone)" if undone else ""))
-        new, ver, model, changes = F.apply(code, cfg)
+        if is_lite:
+            if build is None:
+                raise fw.FirmwareError("this Warrior Lite version is untested; the command line builds on 1.69 and 1.71 only (the app can try others)")
+            (new, changes), ver, model = lite.apply(code, cfg), lite.version_number(lite.normalize(cfg)), fw.MODEL_LITE
+        else:
+            new, ver, model, changes = F.apply(code, cfg)
         for addr, n, what in changes:
             print(f"   change {addr:#010x} ({n:3d} bytes): {what}")
         pkg = fw.rebuild(src, new, model, ver, own_startup=cfg.get("turbo_recovery", False),

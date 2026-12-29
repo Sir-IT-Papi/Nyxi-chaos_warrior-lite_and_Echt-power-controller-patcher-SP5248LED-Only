@@ -14,11 +14,14 @@ DOWN_TAG = bytes([0xC4, 0xCF, 0xD7, 0xCE])
 
 MODEL_ECH = bytes.fromhex("a1ca51da724cb6103658c05d7d4e1999")     # ECHTPower Wireless Pro
 MODEL_CHAOS = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2070")   # NYXI Chaos
-MODELS = {MODEL_CHAOS: "NYXI Chaos", MODEL_ECH: "ECHTPower Wireless Pro"}
+MODEL_LITE = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2051")    # NYXI Warrior Lite (SP04-LV)
+MODELS = {MODEL_CHAOS: "NYXI Chaos", MODEL_ECH: "ECHTPower Wireless Pro", MODEL_LITE: "NYXI Warrior Lite"}
 
 # Builds this tool knows how to patch, identified by the SHA-256 of the decrypted code
 KNOWN_BUILDS = {
     "2038f5c49fd36b75c0e30e98df59636d520a61778ae45780c17473f142061d6f": "ECHTPower 1.05",
+    "9aa0ba0aed4cef14bfcb151c8250792e41582203001c2561c08f6ed3fcccaf72": "Warrior Lite 1.71",
+    "2fbf8a5bfdb07344217bf204b7687689a217dee81db223bef0ead73f4c4183b9": "Warrior Lite 1.69",
 }
 
 
@@ -100,7 +103,8 @@ def load(path_or_bytes):
         model = raw[fot - 0x20:fot - 0x10]
         ver = struct.unpack_from("<H", raw, fot - 0x10)[0]
         return Package(data, model, ver, container=raw, fot_offset=fot)
-    return Package(data, data[0x24:0x34], struct.unpack_from("<H", data, 0x34)[0])
+    e = records(data)[REC_EPIC]
+    return Package(data, data[e + 0x14:e + 0x24], struct.unpack_from("<H", data, e + 0x24)[0])
 
 
 def _region(p, off):
@@ -108,13 +112,30 @@ def _region(p, off):
     return hs, ds
 
 
+REC_EPIC, REC_DATA, REC_USER = 0xCFC6CEC9, 0xC1D4C1C4, 0x00C3D0D5
+
+
+def records(p):
+    """{tag: offset of its data} for the records in a package header (tag 0 = blank padding)."""
+    out, o = {}, 8
+    while o + 8 <= 0xFE:
+        tag, n = struct.unpack_from("<II", p, o)
+        if (tag == 0 and n == 0) or o + 8 + n > 0x100:
+            break
+        if tag:
+            out[tag] = o + 8
+        o += 8 + n
+    if REC_EPIC not in out or REC_DATA not in out:
+        raise FirmwareError("package header not understood")
+    return out
+
+
 def regions(p):
-    """Offsets of the XCOD (code) and XRES (resources) regions and the boot area."""
+    """Offsets of the XCOD (code) and XRES (resources) regions, the header copy and the boot area.
+    The header copy usually follows the resources; the Warrior Lite has 1.5 KB of filler between."""
     hs, ds = _region(p, 0x200)
-    xres = 0x200 + hs + ds
-    hs2, ds2 = _region(p, xres)
-    end = xres + hs2 + ds2           # header copy starts here; boot area follows it
-    return 0x200, xres, end, end + 0x200
+    copy, boot = struct.unpack_from("<2I", p, records(p)[REC_DATA] + 8)
+    return 0x200, 0x200 + hs + ds, copy, boot
 
 
 def decrypt_region(p, roff, key):
@@ -154,12 +175,15 @@ def identify(code):
 
 def _model_offsets(p):
     _, _, copy, boot = regions(p)
-    return [0x24, 0x70, copy + 0x24, copy + 0x70, boot + 0xC4]
+    r = records(p)
+    offs = [r[REC_EPIC] + 0x14] + ([r[REC_USER] + 4] if REC_USER in r else [])
+    return offs + [copy + o for o in offs] + [boot + 0xC4]
 
 
 def _version_offsets(p):
     _, _, copy, boot = regions(p)
-    return [0x34, copy + 0x34, boot + 0xE4]
+    v = records(p)[REC_EPIC] + 0x24
+    return [v, copy + v, boot + 0xE4]
 
 
 def fix_checksums(p):
@@ -171,8 +195,9 @@ def fix_checksums(p):
     p[d + 0x3F] = (p[d + 0x3F] - sum(p[d:d + 0x40])) % 256           # DOWN block sums to 0
     vals = [crc16(bytes(p[boot:boot + 0x200])), crc16(bytes(p[boot + 0x200:boot + 0x400])),
             crc16(bytes(p[0x200:copy])), crc16(bytes(p[boot:boot + 0x1000]))]
+    sums = records(p)[REC_EPIC] + 0x28
     for base in (0, copy):
-        struct.pack_into("<4H", p, base + 0x38, *vals)
+        struct.pack_into("<4H", p, base + sums, *vals)
     p[copy:copy + 0x200] = p[0:0x200]
     for base in (0, copy):
         struct.pack_into("<H", p, base + 0xFE, crc16(bytes(p[base:base + 0xFE])))
@@ -255,8 +280,10 @@ def check_backup(flash):
         if empty:                     # backup step: rebuild the startup slot from the firmware itself
             s = bytes(flash[stub:stub + 0x1000])
             model, ver = s[0xC4:0xD4], struct.unpack_from("<H", s, 0xE4)[0]
-            mac = s[startup.MAC_AT:startup.MAC_AT + 6]
-            raw = startup.make_slot(startup.slot_data(entries, model, ver, mac))
+            at = startup.layout(model)[2]
+            mac = s[at:at + 6]
+            raw = startup.make_slot(startup.slot_data(entries, model, ver, mac),
+                                    startup.STARTUP_PLAIN if model == MODEL_LITE else None)
             res.append((True, f"firmware at {bank:#x}, every block checks out (startup slot {slot:#06x} "
                               "generated from it)"))
         else:
@@ -269,13 +296,18 @@ def check_backup(flash):
 
 
 def _header(model_id, version, regions_len):
-    recs = [(0xCFC6CEC9, b"EPIC" + struct.pack("<I3I", 1, *EPIC_WORDS) + model_id
+    lite = model_id == MODEL_LITE
+    if lite:
+        from . import startup
+    recs = [(0xCFC6CEC9, b"EPIC" + struct.pack("<I3I", 1, *(startup.LITE_EPIC if lite else EPIC_WORDS)) + model_id
              + struct.pack("<I4H", version, 0, 0, 0, 0)),
             (0x00D6C5C4, struct.pack("<3I", 0x10, 0x01000101, 0x5000)),
             (0x00D9C5CB, struct.pack("<2I", 0x01000000, 0x092EE3EA)),
             (0x00C3D0D5, struct.pack("<I", 2) + model_id + bytes(8)),
             (0xC1D4C1C4, struct.pack("<6I", 0x200, regions_len, 0x200 + regions_len,
                                      0x400 + regions_len, 0x100, 0x100))]
+    if lite:                                      # as in NYXI's own package: blank record first, no user record
+        recs = [(0, bytes(0x44))] + [r for r in recs if r[0] != REC_USER]
     h = bytearray(BLOCK)
     h[0:4] = b"FOT\x00"
     struct.pack_into("<I", h, 4, 0x200 + regions_len + 0x200 + 0x1000 - 8)
@@ -283,7 +315,8 @@ def _header(model_id, version, regions_len):
     for tag, data in recs:
         struct.pack_into("<II", h, o, tag, len(data)); h[o + 8:o + 8 + len(data)] = data
         o += 8 + len(data)
-    h[0x100:0x100 + len(HDR_KEEP_MAC)] = HDR_KEEP_MAC
+    keep = startup.LITE_HDR100 if lite else HDR_KEEP_MAC
+    h[0x100:0x100 + len(keep)] = keep
     return h
 
 
@@ -297,8 +330,9 @@ def package_from_backup(flash):
     end, _ = _firmware(flash, bank)
     regions = bytes(flash[bank:end])
     boot = bytearray(boot)
-    boot[startup.MAC_AT:startup.MAC_AT + 6] = bytes(6)   # the controller keeps its own address
     model = bytes(boot[0xC4:0xD4])
+    at = startup.layout(model)[2]
+    boot[at:at + 6] = bytes(6)               # the controller keeps its own address
     version = struct.unpack_from("<H", boot, 0xE4)[0]
     h = _header(model, version, len(regions))
     p = bytearray(h + regions + h + boot)
@@ -333,7 +367,7 @@ def rebuild(pkg, code, model_id, version, own_startup=False, stamp=None):
         struct.pack_into("<I", p, boot + 0xC0 + BUILD_STAMP_AT, stamp & 0xFFFFFFFF)
     if own_startup:
         from . import startup
-        p[boot:boot + 0x1000] = startup.make_slot(bytes(p[boot + 0x40:boot + 0x400]))
+        p[boot:boot + 0x1000] = startup.make_slot(bytes(p[boot + 0x40:boot + 0x400]), startup.layout(model_id)[3])
     fix_checksums(p)
     out = Package(p, model_id, version)
     if pkg.is_exe:
@@ -356,13 +390,16 @@ def verify(pkg):
     chk(p[:4] == b"FOT\x00", "package signature")
     chk(crc16(p[:0xFE]) == struct.unpack_from("<H", p, 0xFE)[0], "header self-checksum")
     chk(len(p) % BLOCK == 0, f"size {len(p)} bytes = {len(p) // BLOCK} blocks")
-    chk(p[0x24:0x34] == pkg.model_id, "model ID inside the package")
-    chk(struct.unpack_from("<H", p, 0x34)[0] == pkg.version, f"version inside the package = {vstr(pkg.version)}")
+    e = records(p)[REC_EPIC]
+    chk(p[e + 0x14:e + 0x24] == pkg.model_id, "model ID inside the package")
+    chk(struct.unpack_from("<H", p, e + 0x24)[0] == pkg.version, f"version inside the package = {vstr(pkg.version)}")
     try:
         xcod, xres, copy, boot = regions(p)
         code = decrypt_region(p, xcod, XCOD_KEY)
         chk(True, f"all {len(code) // BLOCK} code blocks decrypt with valid checksums")
         res_plain = decrypt_region(p, xres, 0)
+        hs, ds = _region(p, xres)
+        pad = copy - (xres + hs + ds)        # filler up to a 4 KB boundary counts as zeros in the checksum
         chk(True, f"all {len(res_plain) // BLOCK} resource blocks decrypt with valid checksums")
     except FirmwareError as e:
         chk(False, str(e))
@@ -373,10 +410,10 @@ def verify(pkg):
     rt = lfsr(p[boot + 0x40:boot + 0x80], MAGIC_XAPP ^ (0x10001 * rtc))
     chk(crc16(rt) == rtc, "region table")
     chk(struct.unpack_from("<H", rt, 0x0C)[0] == crc16(code), "region table: code checksum")
-    chk(struct.unpack_from("<H", rt, 0x1C)[0] == crc16(res_plain), "region table: resources checksum")
+    chk(struct.unpack_from("<H", rt, 0x1C)[0] == crc16(res_plain + bytes(pad)), "region table: resources checksum")
     want = (crc16(p[boot:boot + 0x200]), crc16(p[boot + 0x200:boot + 0x400]),
             crc16(p[0x200:copy]), crc16(p[boot:boot + 0x1000]))
-    chk(struct.unpack_from("<4H", p, 0x38) == want, "package header checksums")
+    chk(struct.unpack_from("<4H", p, e + 0x28) == want, "package header checksums")
     chk(p[copy:copy + 0x200] == p[:0x200], "header copy matches")
     down = p[boot + 0xC0:boot + 0x100]
     chk(down[:4] == DOWN_TAG and sum(down) % 256 == 0, "startup check block sums to zero")
