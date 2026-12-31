@@ -496,3 +496,65 @@ state of a stock breathing effect that is never started.
 Same size. One instruction differs (`0x100119BE`: 0x40 against -16, a charger setting, 2 bytes shorter in 1.05), plus
 the product ID and version at `0x10003B1A`; the code from there to `0x10017D66` moved by 2-4 bytes. See
 `nyxitool/convert.py`.
+
+## USB restart when nothing reads the controller (app 2.6)
+
+The same code is in ECHTPower 1.05 / NYXI 1.00 (`0x1000D302`), Warrior Lite 1.69 (`0x1000FB06`) and 1.71 (`0x1000F706`), and
+ECHTPower ES01 1.17 (`0x1000F95E`). Every 5 ms a counter goes up; a collected report sets it back to 5. In wired Xbox
+mode (`Y`) a count above 22 sets the USB state to 6, which disconnects and starts again, unless one of two flags is set.
+One of them is set when the computer asks for 64 bytes or more of the configuration while R3 is held. `nyxitool/usbfix.py`
+turns the branch into a jump. In the emulator: stock restarts after 90 ms, the changed code never does.
+
+## ECHTPower ES01, firmware 1.17 (app 2.6)
+
+Same chip and code base as the others; the decoded code is 0x52400 bytes at 0x10000000. RAM copies:
+0x200 + 0x3C00 to 0x14400, 0x3E00 + 0x4000 to 0x50000, 0x7E00 + 0x2800 to 0x54000 (like the Warrior Lite).
+
+| What | Where |
+| --- | --- |
+| Input tick | 0x54CE2, every 1 ms (5 ms on the others); its slow part 0x54EAA every 5 ms |
+| Button scan, Switch report | 0x509B2, 0x5074A |
+| Power key and mode choice | 0x100189D4; mode 0x115A0 (saved 0x11500) |
+| Bluetooth names | 0x10013C74 |
+| Raw buttons, back buttons, stick settings | 0x11630, 0x1165D, 0x115B0 |
+| Settings read, save, write to flash | 0x1001BD3C, 0x1001BD94, 0x1001BCF4 |
+| Sticks | round scaling 0x1001516C, gain 0xA008 (1.25) set at 0x50DB2, curve 0x1001883A |
+| Xbox rumble tests | 0x14C30, 0x14C60 |
+| Motion sensor rate | 0x1001994C, 0x10019956 (52 Hz) |
+| USB restart in wired Xbox mode | 0x1000F95E, counter 0x1176C |
+| Stick lights | drawing 0x10015738, controls 0x10015A9A and 0x10015C26, 6 LEDs at 0x1157C, colours 0x1004E8D0 |
+
+The app's light code (`asm/es01`) hooks the drawing routine at 0x1001591A and lives in unused space inside the code.
+
+**Keys.** A, B, X, Y are read directly (`0x6C8` bit 5, `0x688` bits 1, 4, 3). A shift register holds the D-pad, L, R, the light
+button (first bit) and Turbo (second bit): supply port `0x600` bit 1, clock `0x6C0` bit 2, data bit 3, load bit 4. The app's
+startup code reads it for the recovery button (`asm/recovery_startup.c`, `-DES01`).
+
+**Modes (app 2.6.0b4, `asm/es01/modes.c`).** Settings pages 5 and 6 are unused. Page 6 holds the record of each mode that is not
+in use (`0x610` + 62 each, PS4 at `0x710`), `0x60E` whose record page 1 has, `0x60A` whether Generic is PS4. RAM `0x115A1`, padding
+behind the mode byte, holds the same at run time. Hooks: Bluetooth restart `0x10018A5E`, record check `0x1003DB64`, sync
+`0x10018A0A`, Home `0x10018C2A`, mode read `0x10019676` and save `0x100168C0`.
+
+**PS4 mode (`asm/lite/ps4.c` with ES01 addresses).** Report builder `0x10008956`, output reports `0x10000A16`, GET_REPORT `0x1000A6F8`,
+records `0x10014FF8` and `0x10014FB6`, address `0x10013CF0`, name `0x10013C86`. The state is in the report buffer from `0x11424`.
+
+**Stick range.** `0x5462A` scales each axis with highest, lowest and centre readings at `0x17DD4`. They start from a table (flash
+`0x10003BD4`: +-0x4000 on the ES01, +-0x3000 on the Warrior Lite, +-0x3500 on the Chaos), are only ever widened, and are not
+saved; the centre is read at every start. A stick with less travel than the table on one side never reaches full scale there.
+
+**Waking and Home.** Any key wakes the controller; the connection task (`0x100163B8`) then starts reconnecting to the last device
+(state 4 in `0x1150B`, link 1 in `0x11719`), and the power key routine ignores Home from then on. The app's `latch_hook` and
+`release_hook` (from 2.6.0b5, also on the Warrior Lite) remember a mode button seen while Home is down and accept Home in that state.
+
+## Added in 2.7.0
+
+- **Chaos, Home + a mode button** (`asm/ds4/modes.c`: `latch`, `home_pick`): hooks in the power key routine `0x1001638E` at
+  `0x10016494`, `0x1001656C` and `0x100165DA`; pairing state 3 (reconnect), then the stock mode change at `0x1001643A`. The latch is
+  at RAM `0x56F7E`. New gaps: `0x10009F70` (end of the third RAM region), `0x10007BBC`, `0x1000F124`, `0x1000F1D8`.
+- **Warrior Lite, low battery** (`asm/lite/lite.c`: `low_battery`): voltage `0x1264C` (1.71) or `0x125F8` (1.69), USB = bit 20 of
+  `0x6C`. The motion sensor already runs at 416 Hz there, and Switch calibration reads are answered correctly.
+- **ES01, back buttons** (`asm/es01/modes.c`: `back_hook`): bits 0 and 1 of `0x1165D`; the call of the macro player `0x10017D7A` at
+  `0x10008BB0`. Settings behind the mode table (`0x100000D8`). `0x10FA6` = send now, `0x117E2` = counts as use.
+- **ES01, rapid-fire off:** Turbo test `0x10018230`, restore of the saved buttons `0x100160A6` and `0x100160C4`. New gaps:
+  `0x1000A4E0`, `0x1001DF80`, `0x1002BEA8`. Switch calibration reads are answered correctly.
+- Logs show only the last two bytes of a Bluetooth address.

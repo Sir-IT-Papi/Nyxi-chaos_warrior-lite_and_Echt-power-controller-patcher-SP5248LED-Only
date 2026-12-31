@@ -7,7 +7,7 @@ stock bytes first and can be undone (to_stock)."""
 import copy
 import hashlib
 
-from . import features, fw, link, locate
+from . import features, fw, link, locate, usbfix
 from .fw import FirmwareError, MODEL_LITE
 from .features import BACK_TARGETS, _beq, _call_auipc, _jal
 from .lite_sigs import BATTERY, COLOR_TABLE, PLACES, RECORDS, SIGS, VARIABLES
@@ -34,9 +34,11 @@ DEFAULTS = {
     "back_buttons": ["stock", "stock"],                 # M1, M2: "stock", "none" or a button
     "switch_positions": False,      # Switch mode: buttons by position instead of by label
     "turbo_off": False,
+    "usb_keep": False,              # wired Xbox mode: no USB restart while nothing reads it (usbfix.py)
     "idle_minutes": "stock",        # "stock" or minutes; 0 = never
     "lights": {"generic": None, "xbox": None, "xbox2": None, "switch": None},   # None = stock, or see light()
     "brightness": 15,               # percent of full LED power for these lights
+    "low_battery": False,           # main light: a red pulse every 10 s below about 10 %
     "turbo_recovery": True,
 }
 DEAD_ZONES = {"stock": 0xFF, "8": 4, "4": 2, "2": 1, "0": 0}        # % of travel -> firmware units
@@ -61,7 +63,7 @@ ROUND = {"static": (1, 1, 1, 1, 1), "breathe": (8, 5, 3.5, 2.5, 1.5), "cycle": (
 
 # Tables the added code reads: 1.69, 1.71 and so far every version has free space here
 TABLES = {"CFG": (0x1002E050, 16), "FX": (0x1002E520, 64), "VEC": (0x1002E560, 40), "CFG2": (0x1002E710, 16),
-          "NAMES": (0x1002E720, 96), "VEC2": (0x1002E780, 68), "NAME_SW": (0x1002E7D0, 32)}
+          "NAMES": (0x1002E720, 96), "VEC2": (0x1002E780, 80), "NAME_SW": (0x1002E7D0, 32)}
 VEC2 = ("chosen", "not_chosen", "alone_done", "home_zero", "home_stock", "home_switch", "name_go", "curve", "register",
         "send", "report_go", "out_done", "out_go", "get_go", "reply")      # then our two service records
 # free space that 2.1 and 2.2 used, always at these addresses; a few bytes more than build.gaps in places
@@ -81,22 +83,24 @@ NEEDS = {
     "back_buttons": (("back",), ("macros",), (0x116A9, 0x1167C, 0x1167D, 0x10F6E, 0x1186E)),
     "switch_positions": (("positions",), (), ()),
     "turbo_off": (("turbo",), (), ()),
+    "usb_keep": (("usb",), (), ()),
     "idle_minutes": (("idle",), (), ()),
     "lights": (("color", "li_generic", "li_xbox", "li_xbox2", "li_switch", "tb_generic", "tb_xbox", "tb_switch"),
                (), (0x1176B, 0x11042, 0x10F82, 0x112CC)),
     "ps4": (("addr", "rec_dev", "rec_hid", "report", "out", "get", "name"),
             VEC2[8:] + ("name_go",) + ("battery", "devid", "record"), (0x1167C, 0x1167D)),
 }
+NEEDS["low_battery"] = tuple(a + b for a, b in zip(NEEDS["lights"], ((), ("battery",), ())))
 NEEDS["ps4"] = tuple(a + b + c for a, b, c in zip(NEEDS["ps4"], NEEDS["keep_pairings"], NEEDS["lights"]))
 ROOTS = {"keep_pairings": ("swap_hook", "start_hook", "cap_changed", "choose_hook", "home_hook", "save_mode"),
          "names": ("name_hook",), "sticks": ("sticks_set",), "round": ("sticks_set", "round_hook"), "back_buttons": ("back_hook",),
-         "idle_minutes": ("idle_set",), "lights": ("color_hook",),
+         "idle_minutes": ("idle_set",), "lights": ("color_hook",), "low_battery": ("color_hook",),
          "ps4": ("own_addr", "rec_dev", "report_hook", "out_hook", "get_hook", "name_hook")}
 
 OPTION_NAMES = {"names": "Bluetooth names", "round": "round sticks", "ps4": "PS4 mode", "xbox_rumble_fix": "Xbox-mode rumble fix", "keep_pairings": "one device per mode, mode buttons, reconnect",
                 "sticks": "stick dead zone and full tilt", "back_buttons": "back buttons",
-                "switch_positions": "Switch buttons by position", "turbo_off": "rapid-fire off",
-                "idle_minutes": "idle power-off", "lights": "main light"}
+                "switch_positions": "Switch buttons by position", "turbo_off": "rapid-fire off", "usb_keep": "staying connected on USB",
+                "idle_minutes": "idle power-off", "lights": "main light", "low_battery": "low-battery warning"}
 
 
 RUMBLE_NEW = {"rumble1": "13f76600", "rumble2": "a58a"}
@@ -108,9 +112,18 @@ class Build:
     def __init__(self, name, sites, funcs, tilt, gaps, missing=(), tested=True):
         self.name, self.sites, self.funcs, self.tilt = name, sites, funcs, tilt
         self.gaps = gaps
+        self.extra = EXTRA_GAPS.get(name, [])
         self.missing, self.tested = tuple(missing), tested      # options that can't be offered
 
 
+PLACES["Warrior Lite 1.71"]["sites"]["usb"] = (0x1000F70C, "63f7e704")      # found by usbfix.py, not by SIGS
+PLACES["Warrior Lite 1.69"]["sites"]["usb"] = (0x1000FB0C, "63f7e704")
+for _v, _latch, _release in (("1.71", 0x1001840A, 0x10018518), ("1.69", 0x10018650, 0x1001875E)):      # Home with a mode button
+    PLACES["Warrior Lite " + _v]["sites"].update(latch=(_latch, "2390f654"), release=(_release, "6317b502"))
+# Smaller unused gaps, each from the end of a function to the start of the next group (512-byte boundary)
+EXTRA_GAPS = {"Warrior Lite 1.71": [(0x10012754, 172), (0x1001c964, 156), (0x100289cc, 52), (0x100401a8, 88), (0x1004a1b4, 76)],
+               "Warrior Lite 1.69": [(0x10012b54, 172), (0x1001cbb8, 72), (0x100289d0, 48), (0x1002edc8, 56)]}
+HOME_SIGS = {"latch": ("2390f654", "b7b2da09b70382f1"), "release": ("6317b502", "799e7e4618e0aba7")}      # bytes, hash of the 32 bytes around
 KNOWN = {n: Build(n, p["sites"], p["funcs"], "percent" if p["funcs"]["round_sticks"] else "units", p["gaps"])
          for n, p in PLACES.items()}
 
@@ -130,7 +143,7 @@ def _c_li_a4(n):
 
 def _undo(code, build):
     c = bytearray(code)
-    for a, h in list(build.sites.values()) + [(a, "00" * n) for a, n in build.gaps + list(TABLES.values()) + OLD_SPACE]:
+    for a, h in list(build.sites.values()) + [(a, "00" * n) for a, n in build.gaps + build.extra + list(TABLES.values()) + OLD_SPACE]:
         b = bytes.fromhex(h)
         c[a - BASE:a - BASE + len(b)] = b
     return bytes(c)
@@ -172,6 +185,17 @@ def find_build(code):
         else:
             size = len(PLACES["Warrior Lite 1.71"]["sites"][n][1]) // 2
             sites[n] = (BASE + o, code[o:o + size].hex())
+    for n, (h, sig) in HOME_SIGS.items():
+        b, o, hits = bytes.fromhex(h), code.find(bytes.fromhex(h)), []
+        while o >= 0:
+            if hashlib.sha256(code[max(0, o - 8):o + 24]).hexdigest()[:16] == sig:
+                hits.append(o)
+            o = code.find(b, o + 1)
+        if len(hits) == 1:
+            sites[n] = (BASE + hits[0], h)
+    r = usbfix.find(code)
+    if r:
+        sites["usb"] = (r[0], r[1].hex())
     funcs.setdefault("round_sticks", None)
     if funcs["round_sticks"] is None:
         sites.pop("square", None)
@@ -206,7 +230,7 @@ def find_build(code):
             sites.pop(s, None)
     room = all(not any(code[a - BASE:a - BASE + n]) and len(code) >= a - BASE + n for a, n in TABLES.values())
     for opt, (ss, fs, vs) in NEEDS.items():
-        own_code = opt not in ("xbox_rumble_fix", "switch_positions", "turbo_off")
+        own_code = opt not in ("xbox_rumble_fix", "switch_positions", "turbo_off", "usb_keep")
         if any(s not in sites for s in ss) or any(funcs.get(x) is None for x in fs) or any(v not in good_vars for v in vs) \
                 or own_code and not room:
             missing.append(opt)
@@ -262,7 +286,7 @@ def config2(cfg, build):
             b[2 * i:2 * i + 2] = bytes(keys[cfg["mode_buttons"][slot]])
     b[8] = MODE_SLOTS.index(cfg["sync_alone"]) if cfg["sync_alone"] else 0xFF
     b[9] = OURS | RECONNECT[cfg["reconnect"]] | (4 if cfg["ps4"] else 0) | (8 if cfg["ps4_lightbar"] else 0) \
-        | {"round": 16, "gate": 48}.get(cfg["stick_shape"], 0)
+        | {"round": 16, "gate": 48}.get(cfg["stick_shape"], 0) | (64 if cfg["low_battery"] else 0)
     try:
         b[10], b[11] = ROUND_DEAD[str(cfg["dead_zone"])], ROUND_FULL[str(cfg["full_tilt"])]
     except KeyError as e:
@@ -289,10 +313,10 @@ def light_block(cfg):
     out = b""
     for name in LIGHT_SLOTS:
         x = cfg["lights"].get(name)
-        if not x and not cfg.get("ps4"):
+        if not x and not cfg.get("ps4") and not cfg.get("low_battery"):
             out += bytes(16)
             continue
-        if not x:                           # PS4 mode needs the hook in every mode: look like stock. 0 colours marks it
+        if not x:                           # PS4 mode and the battery warning need the hook in every mode: look like stock. 0 colours marks it
             v = min(255, round(12 * 256 / ((int(cfg["brightness"]) * 256 + 50) // 100)))
             out += bytes(4) + bytes(v * (c > 0) for c in bytes.fromhex(STOCK_COLORS[name])) + bytes(9)
             continue
@@ -351,8 +375,8 @@ def wanted(cfg):
         ("names", any(cfg["names"]["on"][k] for k in ("generic", "xbox", "ps4" if cfg["ps4"] else "xbox2", "switch"))), ("round", cfg["stick_shape"] != "stock"), ("ps4", cfg["ps4"]),
         ("sticks", str(cfg["dead_zone"]) != "stock" or str(cfg["full_tilt"]) != "stock"),
         ("back_buttons", any(v != "stock" for v in cfg["back_buttons"])), ("switch_positions", cfg["switch_positions"]),
-        ("turbo_off", cfg["turbo_off"]), ("idle_minutes", cfg["idle_minutes"] != "stock"),
-        ("lights", any(cfg["lights"].values()))) if on]
+        ("turbo_off", cfg["turbo_off"]), ("usb_keep", cfg["usb_keep"]), ("idle_minutes", cfg["idle_minutes"] != "stock"),
+        ("lights", any(cfg["lights"].values())), ("low_battery", cfg["low_battery"])) if on]
 
 
 def without(cfg, options):
@@ -427,7 +451,15 @@ def apply(code, cfg, log=print, build=None):
         data = {}
         if "ps4" in on:
             data = {"our_devid": _ps4_devid(code, V["devid"]), "our_record": features.ds4_hid_record().rstrip(b"\0") + b"\0"}
-        pieces, H = link.link(dict.fromkeys(roots), build.gaps, TABLES, data)
+        easy_home = ["latch_hook", "release_hook"] if "keep_pairings" in on and "latch" in S and "release" in S else []
+        place = lambda extra: link.link(dict.fromkeys(roots + extra), build.gaps + build.extra, TABLES, data)
+        try:
+            pieces, H = place(easy_home)
+        except FirmwareError:                       # no room: then hold the mode button until Home is let go, as before 2.6
+            if not easy_home:
+                raise
+            easy_home = []
+            pieces, H = place(easy_home)
         for a, b in pieces:
             put((a, "00" * len(b)), b, "added routines (asm/lite)")
         table = lambda n, b, what: put((TABLES[n][0], "00" * TABLES[n][1]), b, "added routines: " + what)
@@ -442,7 +474,8 @@ def apply(code, cfg, log=print, build=None):
         vec += [S["cap"][0] + 8 if "cap" in S else 0, var, S["color"][0] + 4 if "color" in S else 0]
         words = lambda v: b"".join(x.to_bytes(4, "little") for x in v)
         table("VEC", words(vec), "firmware addresses")
-        table("VEC2", words([_run(V.get(k) or BASE) for k in VEC2] + [H.get("our_devid", 0), H.get("our_record", 0)]),
+        table("VEC2", words([_run(V.get(k) or BASE) for k in VEC2] + [H.get("our_devid", 0), H.get("our_record", 0)]
+              + ([S["latch"][0] + 4, S["release"][0] + 4, S["release"][0] + 0x2E] if "latch" in S and "release" in S else [0] * 3)),
               "firmware addresses")
     if "keep_pairings" in on:
         a = S["cap"][0]
@@ -453,6 +486,9 @@ def apply(code, cfg, log=print, build=None):
         put(S["choose"], _jal(0, S["choose"][0], H["choose_hook"]) + b"\x01\0", "mode buttons with sync")
         put(S["alone"], _jal(0, S["alone"][0], H["alone_hook"]) + b"\x01\0" * 2, "mode for sync alone")
         put(S["home"], _jal(0, S["home"][0], H["home_hook"]), "reconnect with Home and a mode button")
+        if easy_home:
+            put(S["latch"], _jal(0, S["latch"][0], H["latch_hook"]), "Home: remember the mode button while Home is down")
+            put(S["release"], _jal(0, S["release"][0], H["release_hook"]), "Home: also while already reconnecting")
         put(S["mode"], _call_auipc(_run(S["mode"][0]), H["save_mode"]), "pairings: save mode and Xbox profile once connected")
     if "idle_minutes" in on:
         put(S["idle"], _jal(1, S["idle"][0], H["idle_set"]), "idle power-off time")
@@ -466,6 +502,11 @@ def apply(code, cfg, log=print, build=None):
         put(S["sticks"], _jal(1, S["sticks"][0], H["sticks_set"]), "stick dead zone and full tilt")
     if "back_buttons" in on:
         put(S["back"], _call_auipc(_run(S["back"][0]), H["back_hook"]), "back buttons set in the app")
+    if "usb_keep" in on:
+        r = usbfix.find(code)
+        if r is None:
+            raise FirmwareError("the USB restart did not behave as expected in the trial run")
+        put(S["usb"], r[2], "USB: stay connected when no program reads the controller")
     if "turbo_off" in on:
         put(S["turbo"], TURBO_NEW, "rapid-fire off")
     if "switch_positions" in on:
@@ -477,10 +518,10 @@ def apply(code, cfg, log=print, build=None):
         put(S["report"], _jump_auipc(_run(S["report"][0]), H["report_hook"]), "PS4 mode: report builder")
         put(S["out"], _jump_auipc(_run(S["out"][0]), H["out_hook"]), "PS4 mode: rumble and light bar")
         put(S["get"], _jal(0, S["get"][0], H["get_hook"]), "PS4 mode: calibration replies")
-    if "lights" in on or "ps4" in on:
+    if "lights" in on or "ps4" in on or "low_battery" in on:
         put(S["color"], _jal(0, S["color"][0], H["color_hook"]), "main light: colours and effects")
         for i, name in enumerate(LIGHT_SLOTS):
-            if cfg["lights"][name] or cfg["ps4"]:
+            if cfg["lights"][name] or cfg["ps4"] or cfg["low_battery"]:
                 if "tb_" + name in S:
                     put(S["tb_" + name], bytes([0xF8 + i]), f"main light: {name}")
                 put(S["li_" + name], _c_li_a4(0xF8 + i), f"main light: {name} (USB or second profile)")
@@ -498,6 +539,7 @@ def read_settings(code):
     at = lambda a, n: bytes(code[a - BASE:a - BASE + n])
     ch = lambda s: at(b0.sites[s][0], len(b0.sites[s][1]) // 2) != bytes.fromhex(b0.sites[s][1])
     c["xbox_rumble_fix"], c["keep_pairings"] = ch("rumble1"), ch("start")
+    c["usb_keep"] = ch("usb")
     c["turbo_off"], c["switch_positions"] = ch("turbo"), ch("positions")
     b, b2 = at(TABLES["CFG"][0], 16), at(TABLES["CFG2"][0], 16)
     if b2[9] & OURS:                        # 2.3 and later
@@ -515,6 +557,7 @@ def read_settings(code):
                     c["names"][k], c["names"]["on"][k] = n, True
             if c["ps4"]:                    # not stored in such a build: as the first Xbox profile
                 c["names"]["on"]["xbox2"] = c["names"]["on"]["xbox"]
+        c["low_battery"] = bool(b2[9] & 64)
         if b2[9] & 16:
             c["stick_shape"] = "gate" if b2[9] & 32 else "round"
             c["dead_zone"] = next((k for k, v in ROUND_DEAD.items() if v == b2[10]), "stock")

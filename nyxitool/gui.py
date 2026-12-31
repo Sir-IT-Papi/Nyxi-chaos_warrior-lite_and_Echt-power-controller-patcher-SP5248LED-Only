@@ -1,4 +1,4 @@
-"""Desktop app (Tkinter + Sun Valley theme when available)."""
+"""Desktop app (Tkinter). Looks: theme.py. Shared parts: ui_parts.py. The ES01's pages: gui_es01.py."""
 import datetime
 import hashlib
 import json
@@ -10,14 +10,11 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import colorchooser, filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, devices, features as F, fw, lite, ringfx, runner, trial
-
-try:
-    import sv_ttk
-except ImportError:            # still works with the built-in theme
-    sv_ttk = None
+from . import __version__, devices, es01, features as F, fw, lite, ringfx, runner, theme, trial
+from .gui_es01 import Es01Pages
+from .ui_parts import (BLINK_KEYS, BLINK_LABELS, FX_KEYS, FX_LABELS, PresetEditor, RingPreview, Swatch)
 
 IS_LINUX = sys.platform.startswith("linux")
 IS_WIN = sys.platform == "win32"
@@ -25,37 +22,8 @@ CAN_TALK = runner.SUPPORTED           # Linux (pkexec) and Windows (administrato
 MODE_LABELS = {"xbox": "Xbox (XInput)", "switch": "Switch (Pro Controller)", "generic": "Generic (DInput)"}
 PS4_LABEL = "PS4 (DualShock 4)"      # shown for the generic mode when PS4 mode is ticked
 MODE_BY_NUMBER = {1: "Generic", 2: "Xbox", 6: "Switch"}
-FX_LABELS = {"static": "Static", "cycle": "Colour cycle", "puke": "Rainbow puke", "rainbow": "Rainbow",
-             "rainbow_spin": "Rainbow spin", "breathe": "Breathe", "strobe": "Strobe", "spin": "Spin",
-             "twinkle": "Twinkle", "fire": "Fire", "heartbeat": "Heartbeat", "comet": "Comet",
-             "confetti": "Confetti"}
-FX_HINTS = {
-    "static": "Each LED shows colour 1.",
-    "cycle": "Each LED steps through its own colours (set how many below), all LEDs in step. Example: "
-             "LEDs 1-2 purple then blue, LEDs 3-4 red then green.",
-    "puke": "Every LED starts at its own colour and wanders through the whole spectrum at its own speed "
-            "and direction, changing its mind now and then. Ignores the colours.",
-    "rainbow": "The whole ring goes through the spectrum together. Ignores the colours.",
-    "rainbow_spin": "A rainbow turning round the ring. Ignores the colours.",
-    "breathe": "Each LED's colour 1 fades in and out.",
-    "strobe": "Short flashes of colour 1.",
-    "spin": "The four colour-1s move round the ring, one LED per step.",
-    "twinkle": "Colour 1 with white sparkles popping up at random.",
-    "fire": "Colour 1 flickering like a candle; warm colours (red, orange) look best.",
-    "heartbeat": "Two beats, then a pause, in colour 1.",
-    "comet": "A bright head with a fading tail runs round the ring, in each LED's colour 1.",
-    "confetti": "Every step each LED gets a new random colour. Ignores the colours.",
-}
-FX_KEYS = {v: k for k, v in FX_LABELS.items()}
-SPEED_LABELS = {"very_slow": "very slow", "slow": "slow", "medium": "medium", "fast": "fast", "very_fast": "very fast"}
-SPEED_KEYS = {v: k for k, v in SPEED_LABELS.items()}
-FX_USES = {"cycle": "all", "puke": "none", "rainbow": "none", "rainbow_spin": "none", "confetti": "none"}
-BLINK_LABELS = {"pulse": "Soft pulse (1 s)", "slow_pulse": "Soft pulse (2 s)", "fast": "Fast blink",
-                "slow": "Slow blink", "solid": "Solid"}
-BLINK_KEYS = {v: k for k, v in BLINK_LABELS.items()}
 PROFILE_LABELS = {"xbox": "Xbox", "switch": "Switch", "generic": "Generic"}
 NOT_USED = "Not used"
-ACCENT = "#57c8ff"
 
 
 
@@ -105,212 +73,71 @@ SHORTCUTS = (
     "\u2022 Hold L and the left stick click for 3 seconds: reset the controller's settings.\n"
     "\u2022 The three small lights above Home are not battery lights: Turbo in the middle, the back buttons' macros on "
     "both sides.")
-CONTROLLERS = {"chaos": "NYXI Chaos", "ech": "ECHTPower Pro", "lite": "NYXI Warrior Lite"}
+CONTROLLERS = {"chaos": "NYXI Chaos", "ech": "ECHTPower Pro", "lite": "NYXI Warrior Lite", "es01": "ECHTPower ES01"}
+FAMILY = {"chaos": "chaos", "ech": "chaos", "lite": "lite", "es01": "es01"}
 # the option tabs of each controller family
 TABS = {"chaos": (("modes", "Modes and names"), ("features", "New features / fixes"), ("sticks", "Sticks"),
                   ("lights", "Lights")),
         "lite": (("l_modes", "Modes and names"), ("l_fixes", "Fixes and shortcuts"), ("l_controls", "Sticks and buttons"),
-                 ("l_light", "Light and power"))}
+                 ("l_light", "Light and power")),
+        "es01": Es01Pages.ES_PAGES}
 
 
-class Swatch(tk.Frame):
-    """Clickable colour square."""
+class ChaosPresets:
+    """What the preset editor needs to know about the Chaos and ECHTPower Pro."""
+    kind, leds, title = "chaos", 4, "Preset"
+    led_names = ("LED 1", "LED 2", "LED 3", "LED 4")
 
-    def __init__(self, parent, get, set_, size=30, on_change=None):
-        super().__init__(parent, width=size, height=size, bd=0, highlightthickness=2,
-                         highlightbackground="#555", cursor="hand2")
-        self.get, self.set_, self.on_change = get, set_, on_change
-        self.bind("<Button-1>", self.pick)
-        self.refresh()
+    def __init__(self, app):
+        self.app = app
 
-    def refresh(self):
-        self.config(bg="#" + self.get())
+    def pl(self):
+        return self.app.cfg["preset_leds"]
 
-    def pick(self, _e=None):
-        res = colorchooser.askcolor(color="#" + self.get(), parent=self)
-        if res and res[1]:
-            self.set_(res[1].lstrip("#").lower())
-            self.refresh()
-            if self.on_change:
-                self.on_change()
+    def base(self, k):
+        return self.app.cfg["palette"][k]
 
+    def enable(self, k):
+        self.app.pl_vars[k].set(True)
 
-class RingPreview(tk.Canvas):
-    """Four LED dots in a row, recoloured by show(12 RGB values)."""
-
-    def __init__(self, parent, size=12, gap=None):
-        gap = gap if gap is not None else size // 2
-        bg = ttk.Style().lookup("TFrame", "background") or "#1c1c1c"
-        super().__init__(parent, width=4 * size + 5 * gap, height=size + 2 * gap, highlightthickness=0, bd=0,
-                         background=bg)
-        self.dots = [self.create_oval(gap + i * (size + gap), gap, gap + i * (size + gap) + size, gap + size,
-                                      fill="#000000", outline="#555") for i in range(4)]
-
-    def show(self, fr):
-        for i, d in enumerate(self.dots):
-            self.itemconfig(d, fill="#%02x%02x%02x" % tuple(fr[3 * i:3 * i + 3]))
-
-
-class PresetEditor(tk.Toplevel):
-    """Everything about one custom preset: colours per LED, effect, speed, smooth fading, preview."""
-
-    def __new__(cls, app, k):
-        if k in app.editors:                        # one window per preset
-            app.editors[k].lift()
-            return app.editors[k]
-        return super().__new__(cls)
-
-    def __init__(self, app, k):
-        if k in app.editors:
-            return
-        super().__init__(app.root)
-        self.app, self.k = app, k
-        app.editors[k] = self
-        self.title(f"Preset {k + 1}")
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        body = ttk.Frame(self, padding=16)
-        body.pack(fill="both", expand=True)
-        top = ttk.Frame(body)
-        top.pack(fill="x")
-        ttk.Label(top, text="Effect").grid(row=0, column=0, sticky="w")
-        self.fx_var = tk.StringVar()
-        cb = ttk.Combobox(top, textvariable=self.fx_var, values=list(FX_LABELS.values()), state="readonly", width=20)
-        cb.grid(row=0, column=1, sticky="w", padx=8, pady=3)
-        cb.bind("<<ComboboxSelected>>", lambda e: self._set("effect", FX_KEYS[self.fx_var.get()]))
-        ttk.Label(top, text="Speed").grid(row=1, column=0, sticky="w")
-        self.speed_var = tk.StringVar()
-        cb = ttk.Combobox(top, textvariable=self.speed_var, values=list(SPEED_LABELS.values()), state="readonly",
-                          width=12)
-        cb.grid(row=1, column=1, sticky="w", padx=8, pady=3)
-        cb.bind("<<ComboboxSelected>>", lambda e: self._set("speed", SPEED_KEYS[self.speed_var.get()]))
-        self.smooth_var = tk.BooleanVar()
-        self.smooth_cb = ttk.Checkbutton(top, text="Smooth (fade between steps)", variable=self.smooth_var,
-                                         command=lambda: self._set("smooth", self.smooth_var.get()))
-        self.smooth_cb.grid(row=2, column=1, sticky="w", padx=8, pady=3)
-        ttk.Label(top, text="Colours per LED").grid(row=3, column=0, sticky="w")
-        self.count_var = tk.StringVar()
-        self.count_sb = ttk.Spinbox(top, from_=1, to=4, width=4, textvariable=self.count_var, state="readonly",
-                                    command=lambda: self._set("count", int(self.count_var.get())))
-        self.count_sb.grid(row=3, column=1, sticky="w", padx=8, pady=3)
-        self.hint = ttk.Label(body, style="Hint.TLabel", wraplength=520, justify="left")
-        self.hint.pack(anchor="w", pady=(8, 8))
-
-        grid = ttk.Frame(body)
-        grid.pack(anchor="w")
-        self.col_heads = []
-        for c in range(4):
-            h = ttk.Label(grid, text=f"Colour {c + 1}", style="Sub.TLabel")
-            h.grid(row=0, column=1 + c, padx=6)
-            self.col_heads.append(h)
-        self.cells = []
-        for l in range(4):
-            ttk.Label(grid, text=f"LED {l + 1}").grid(row=1 + l, column=0, sticky="w", padx=(0, 8), pady=3)
-            row = []
-            for c in range(4):
-                if c == 0:
-                    get = lambda l=l: self.app.cfg["preset_leds"]["leds"][self.k][l]
-                    put = lambda v, l=l: self._colour(l, 0, v)
-                else:
-                    get = lambda l=l, c=c: self.app.cfg["preset_leds"]["extra"][self.k][l][c - 1]
-                    put = lambda v, l=l, c=c: self._colour(l, c, v)
-                sw = Swatch(grid, get, put, size=30)
-                sw.grid(row=1 + l, column=1 + c, padx=6, pady=3)
-                row.append(sw)
-            self.cells.append(row)
-        btns = ttk.Frame(body)
-        btns.pack(anchor="w", pady=(10, 0))
-        ttk.Button(btns, text="All LEDs like LED 1", command=self._all_like_1).pack(side="left")
-        ttk.Button(btns, text="Halves: LED 2 like 1, LED 4 like 3", command=self._halves).pack(side="left", padx=8)
-        ttk.Button(btns, text="Colour 1 from preset colour", command=self._from_palette).pack(side="left")
-        pv = ttk.Frame(body)
-        pv.pack(anchor="w", pady=(14, 0))
-        ttk.Label(pv, text="Preview").pack(side="left", padx=(0, 12))
-        self.preview = RingPreview(pv, size=34, gap=14)
-        self.preview.pack(side="left")
-        ttk.Button(body, text="Close", command=self.close).pack(anchor="e", pady=(14, 0))
-        app._recolor(self)
-        self.refresh()
-
-    def _set(self, key, value):
-        """Change one setting of this preset (key "enabled" just ticks it after a colour change)."""
-        pl = self.app.cfg["preset_leds"]
-        pl[key][self.k] = value
-        pl["enabled"][self.k] = True
-        self.app.pl_vars[self.k].set(True)
-        self.app.fx_sims[self.k] = ringfx.FxState()     # start the preview afresh
+    def changed(self, k):
+        self.app.fx_sims[k] = ringfx.FxState()          # start the preview afresh
         self.app._pl_changed()
 
-    def _colour(self, l, c, v):
-        pl = self.app.cfg["preset_leds"]
-        if c == 0:
-            pl["leds"][self.k][l] = v
-        else:
-            pl["extra"][self.k][l][c - 1] = v
-        self._set("enabled", True)
+    def preview(self, parent):
+        return RingPreview(parent, size=34, gap=14)
 
-    def _all_like_1(self):
-        pl = self.app.cfg["preset_leds"]
-        for l in range(1, 4):
-            pl["leds"][self.k][l] = pl["leds"][self.k][0]
-            pl["extra"][self.k][l] = list(pl["extra"][self.k][0])
-        self._set("enabled", True)
-
-    def _halves(self):
-        pl = self.app.cfg["preset_leds"]
-        for src, dst in ((0, 1), (2, 3)):
-            pl["leds"][self.k][dst] = pl["leds"][self.k][src]
-            pl["extra"][self.k][dst] = list(pl["extra"][self.k][src])
-        self._set("enabled", True)
-
-    def _from_palette(self):
-        self.app.cfg["preset_leds"]["leds"][self.k] = [self.app.cfg["palette"][self.k]] * 4
-        self._set("enabled", True)
-
-    def refresh(self):
-        pl = self.app.cfg["preset_leds"]
-        fx = pl["effect"][self.k]
-        self.fx_var.set(FX_LABELS[fx])
-        self.speed_var.set(SPEED_LABELS[pl["speed"][self.k]])
-        self.smooth_var.set(pl["smooth"][self.k])
-        self.count_var.set(str(pl["count"][self.k]))
-        self.smooth_cb.config(state="normal" if fx in F.FX_SMOOTH else "disabled")
-        self.count_sb.config(state="readonly" if fx == "cycle" else "disabled")
-        uses = FX_USES.get(fx, "first")
-        shown = pl["count"][self.k] if uses == "all" else 0 if uses == "none" else 1
-        self.hint.config(text=FX_HINTS[fx] + (" Speed and colours do not apply." if fx == "static" else ""))
-        for c in range(4):
-            for l in range(4):
-                (self.cells[l][c].grid if c < max(shown, 1) else self.cells[l][c].grid_remove)()
-                self.cells[l][c].refresh()
-            (self.col_heads[c].grid if c < max(shown, 1) else self.col_heads[c].grid_remove)()
-
-    def close(self):
-        self.app.editors.pop(self.k, None)
-        self.destroy()
+    @staticmethod
+    def halves(leds):
+        return leds[:1] * 2 + leds[2:3] * 2
 
 
-class App:
+class App(Es01Pages):
     def __init__(self, root):
         self.root = root
         root.title("NYXI Chaos Tool")
-        root.geometry("1080x930")
-        root.minsize(940, 800)
+        root.geometry("1120x860")
+        root.minsize(960, 700)
         self.cfg = F.default_config("chaos")
         self.lite_cfg = lite.default_config()
+        self.es_cfg = es01.default_config()
         self.source = self.code = self.built = self.built_path = None
         self.src_label = "none opened"
-        self.family = "chaos"               # whose tabs are shown: "chaos" (also ECHTPower) or "lite"
+        self.family = "chaos"               # whose tabs are shown: "chaos" (also ECHTPower), "lite" or "es01"
         self.trial = None                   # untested version: {"missing", "sha", "version"}
         self.untested_path = None
         self.loaded = {}                    # firmware opened for the other family, kept while it isn't shown
         self.busy = False
         self.q = queue.Queue()
-        self.dark = True
         self.page_now = "start"
-        self.l_widgets = {}
-        self._styles()
+        self.l_widgets, self.e_widgets, self.editors, self.helps = {}, {}, {}, []
+        st = self._app_state()
+        self.theme = theme.Theme(root)
+        self.theme_var = tk.StringVar(value=st.get("theme") if st.get("theme") in theme.THEMES else theme.DEFAULT)
+        self.full_help = tk.BooleanVar(value=bool(st.get("full_help")))
+        self.theme.use(self.theme_var.get())
         self._build_ui()
-        self._recolor()
+        self.theme.paint(root)
         self._load_cfg_into_ui()
         last = self._app_state().get("controller")
         if last in CONTROLLERS and last != "chaos":
@@ -406,43 +233,61 @@ class App:
     def is_lite(self):
         return self.family == "lite"
 
+    def is_es(self):
+        return self.family == "es01"
+
+    def _read_family(self):
+        """The settings on the pages of the selected controller."""
+        return self._read_lite_ui() if self.is_lite() else self._read_es_ui() if self.is_es() else self._read_ui()
+
+    def _selected(self):
+        """The controller the shown pages belong to (a CONTROLLERS key)."""
+        return self.chaos_target if self.family == "chaos" else self.family
+
     def _show_family(self):
         """Show the tabs of the selected controller, and only those."""
         for key in [k for tabs in TABS.values() for k, _ in tabs] + ["build"]:
             self.nav[key].pack_forget()
         for key in [k for k, _ in TABS[self.family]] + ["build"]:
             self.nav[key].pack(fill="x", pady=2)
-        self.ver_entry.config(textvariable=self.l_ver if self.is_lite() else self.ver_var)
+        self.ver_entry.config(textvariable={"lite": self.l_ver, "es01": self.e_ver}.get(self.family, self.ver_var))
         if any(self.page_now == k for fam, tabs in TABS.items() if fam != self.family for k, _ in tabs):
             self.show_page(TABS[self.family][0][0])
         ready = "normal" if self.built else "disabled"
         self.save_btn.config(state=ready)
         self.flash_btn.config(state=ready)
+        self.both_btn.config(state="normal" if self.source and CAN_TALK else "disabled")
         self._show_trial()
         self._steps()
 
     def _show_trial(self):
         """Untested version loaded: what is missing, and the safe first flash. Else the card is hidden."""
         t = self.trial
-        gone = set(t["missing"]) if t and self.is_lite() else set()
-        for opt, widgets in self.l_widgets.items():
-            for w in widgets:
-                self._enable(w, opt not in gone)
+        for fam, groups in (("lite", self.l_widgets), ("es01", self.e_widgets)):
+            gone = set(t["missing"]) if t and self.family == fam else set()
+            for opt, widgets in groups.items():
+                for w in widgets:
+                    self._enable(w, opt not in gone)
         self._lite_labels()
         if not t:
-            self.trial_card.pack_forget()
+            self.trial_card.outer.pack_forget()
             return
-        self.trial_card.pack(fill="x", pady=(0, 12), before=self.build_card)
-        names = [lite.OPTION_NAMES[o] for o in t["missing"]] if self.is_lite() else trial.names(t["missing"])
+        self.trial_card.outer.pack(fill="x", pady=(0, 12), before=self.build_card.outer)
+        names = [self._option_names()[o] for o in t["missing"]] if self.family != "chaos" else trial.names(t["missing"])
         self.trial_text.set(
             f"Version {t['version']} has not been tested with this tool. "
             + ("Every option has a clear match in it." if not names else
                "Not available on it, and left out of the build: " + ", ".join(names) + ".")
-            + "\n\n1. Build and flash now: this first build only adds recovery mode (Turbo; the gear button on the Warrior "
-              "Lite).\n2. Check that the controller starts. Then hold that button while plugging it in: the app must show "
+            + "\n\n1. Build and flash now: this first build only adds recovery mode (hold " + self._recovery_key() + ").\n2. Check that the controller starts. Then hold that while plugging it in: the app must show "
               "recovery mode under \"Plugged in now\".\n3. Tick the box, then build and flash again with your options. "
               "If something does not work, restore your backup from recovery mode.")
         self.trial_ok.set(t["sha"] in self._app_state().get("recovery_checked", []))
+
+    def _option_names(self):
+        return es01.OPTION_NAMES if self.is_es() else lite.OPTION_NAMES
+
+    def _recovery_key(self):
+        return {"lite": "the gear button"}.get(self.family, "Turbo")
 
     def _enable(self, w, on):
         try:
@@ -473,7 +318,7 @@ class App:
 
     def _select_loaded(self):
         """The firmware just opened decides which controller is selected."""
-        self.target_var.set("lite" if self.is_lite() else self.chaos_target)
+        self.target_var.set(self._selected())
         self._remember(controller=self.target_var.get())
         self._show_family()
 
@@ -482,54 +327,32 @@ class App:
         self.src_var.set(text)
 
     # ------------------------------------------------------------ look
-    def _styles(self):
-        if sv_ttk:
-            sv_ttk.set_theme("dark" if self.dark else "light")
-        else:
-            ttk.Style().theme_use("clam")
-        self._custom_styles()
-        self.root.after(150, self._custom_styles)       # the theme finishes loading after idle
+    def set_theme(self, name=None):
+        name = name or self.theme_var.get()
+        self.theme_var.set(name)
+        self.theme.use(name)
+        self.theme.paint(self.root)
+        self._remember(theme=name)
+        if hasattr(self, "tiles"):
+            self._mark_tile()
 
-    def _custom_styles(self):
-        s = ttk.Style()
-        dim = "#9aa4ad" if self.dark else "#5b6570"
-        s.configure("Title.TLabel", font=("TkDefaultFont", 18, "bold"))
-        for name in ("Sub.TLabel", "Hint.TLabel"):
-            s.configure(name, foreground=dim)
-            s.map(name, foreground=[("!disabled", dim)])
-        s.configure("Brand.TLabel", font=("TkDefaultFont", 14, "bold"))
-        s.configure("Section.TLabel", font=("TkDefaultFont", 8, "bold"))
-        s.configure("Nav.TButton", anchor="w", padding=(14, 9))
-        s.configure("NavOn.TButton", anchor="w", padding=(14, 9))
-        s.configure("Accent.TButton", anchor="w")
-        s.configure("Good.TLabel", foreground="#6fd46f")
-        s.configure("Bad.TLabel", foreground="#ff7b72")
+    def _toggle_help(self):
+        """Explanations next to every option, or only behind the "?"."""
+        self._remember(full_help=self.full_help.get())
+        for label, pack in self.helps:
+            (label.pack(**pack) if self.full_help.get() else label.pack_forget())
 
-    def _recolor(self, w=None):
-        """sv-ttk ignores label colours set through styles, so set them on each label."""
-        colors = {"Sub.TLabel": "#9aa4ad" if self.dark else "#5b6570",
-                  "Section.TLabel": "#57c8ff" if self.dark else "#0a6fb8",
-                  "Hint.TLabel": "#9aa4ad" if self.dark else "#5b6570",
-                  "Bad.TLabel": "#ff7b72" if self.dark else "#c62828",
-                  "Good.TLabel": "#6fd46f" if self.dark else "#2e7d32"}
-        w = w or self.root
-        for child in w.winfo_children():
-            if isinstance(child, ttk.Label):
-                c = colors.get(str(child.cget("style")))
-                if c:
-                    child.configure(foreground=c)
-            self._recolor(child)
-
-    def toggle_theme(self):
-        if sv_ttk:
-            self.dark = not self.dark
-            self._styles()
-            self._recolor()
-            bg, fg = ("#1c1c1c", "#d8dee4") if self.dark else ("#fafafa", "#1f2328")
-            self.logbox.config(bg=bg, fg=fg)
-            pbg = ttk.Style().lookup("TFrame", "background") or bg
-            for pv in self.pl_prev + [ed.preview for ed in self.editors.values()]:
-                pv.config(background=pbg)
+    def _help(self, parent, text, after, indent=0):
+        """A "?" with the explanation. Returns the label that shows the text in full if that is turned on."""
+        long = ttk.Label(parent, text=text, style="Hint.TLabel", wraplength=700, justify="left")
+        q = ttk.Label(after, text=" ? ", style="Help.TLabel", cursor="question_arrow")
+        q.pack(side="left", padx=(8, 0))
+        theme.Tip(q, lambda: long.cget("text"), self.theme)
+        pack = {"anchor": "w", "padx": (indent, 0), "pady": (0, 4), "after": after}
+        self.helps.append((long, pack))
+        if self.full_help.get():
+            long.pack(**pack)
+        return long
 
     # ------------------------------------------------------------ layout
     def _build_ui(self):
@@ -537,11 +360,12 @@ class App:
         outer = ttk.Frame(r)
         outer.pack(fill="both", expand=True)
 
-        side = ttk.Frame(outer, padding=(12, 16))
+        side = ttk.Frame(outer, padding=(14, 10))
+        side.theme_part = "Side."
         side.pack(side="left", fill="y")
         ttk.Label(side, text="NYXI Chaos Tool", style="Brand.TLabel").pack(anchor="w")
-        ttk.Label(side, text=f"version {__version__}", style="Sub.TLabel").pack(anchor="w", pady=(0, 4))
-        ttk.Label(side, text="CONTROLLER", style="Section.TLabel").pack(anchor="w", pady=(12, 2))
+        ttk.Label(side, text=f"version {__version__}", style="Sub.TLabel").pack(anchor="w")
+        ttk.Label(side, text="CONTROLLER", style="Section.TLabel").pack(anchor="w", pady=(8, 2))
         self.target_var = tk.StringVar(value="chaos")
         self.chaos_target = "chaos"
         for value, text in CONTROLLERS.items():
@@ -549,69 +373,76 @@ class App:
                             command=self.on_target).pack(anchor="w")
         self.nav = {}
         for section, items in (("START", (("start", "Get started"),)),
-                               ("FIRMWARE MODS", TABS["chaos"] + TABS["lite"] + (("build", "Build and flash"),)),
-                               ("RECOVERY", (("recovery", "Backup and recovery"),))):
-            ttk.Label(side, text=section, style="Section.TLabel").pack(anchor="w", pady=(12, 4))
+                               ("SETTINGS", tuple(p for tabs in TABS.values() for p in tabs) + (("build", "Build and flash"),)),
+                               ("TOOLS", (("recovery", "Backup and recovery"), ("look", "Appearance")))):
+            ttk.Label(side, text=section, style="Section.TLabel").pack(anchor="w", pady=(8, 2))
             box = ttk.Frame(side)
             box.pack(fill="x")
             for key, label in items:
                 b = ttk.Button(box, text=label, style="Nav.TButton", command=lambda k=key: self.show_page(k))
-                b.pack(fill="x", pady=2)
+                b.pack(fill="x")
                 self.nav[key] = b
-        ttk.Separator(side).pack(fill="x", pady=14)
-        ttk.Label(side, text="Firmware source", style="Sub.TLabel").pack(anchor="w")
-        self.src_var = tk.StringVar(value="none opened")
-        ttk.Label(side, textvariable=self.src_var, wraplength=190).pack(anchor="w", pady=(2, 6))
-        ttk.Button(side, text="Open firmware…", command=self.open_source).pack(fill="x")
-        vf = self.ver_row = ttk.Frame(side)
-        vf.pack(anchor="w", pady=(10, 0))
-        ttk.Label(vf, text="Build version").pack(side="left")
-        self.ver_var, self.l_ver = tk.StringVar(), tk.StringVar()       # Chaos/ECHTPower, Warrior Lite
-        self.ver_entry = ttk.Entry(vf, textvariable=self.ver_var, width=6)
-        self.ver_entry.pack(side="left", padx=6)
         bottom = ttk.Frame(side)
         bottom.pack(side="bottom", fill="x")
-        ttk.Label(bottom, text="Plugged in now", style="Sub.TLabel").pack(anchor="w", pady=(14, 0))
-        self.dev_text = tk.StringVar(value="…")
-        ttk.Label(bottom, textvariable=self.dev_text, wraplength=190).pack(anchor="w", pady=(0, 10))
-        ttk.Button(bottom, text="Load settings…", command=self.load_settings).pack(fill="x", pady=2)
-        ttk.Button(bottom, text="Save settings…", command=self.save_settings).pack(fill="x", pady=2)
+        ttk.Label(bottom, text="FIRMWARE", style="Section.TLabel").pack(anchor="w", pady=(6, 1))
+        self.src_var = tk.StringVar(value="none opened")
+        ttk.Label(bottom, textvariable=self.src_var, wraplength=196, style="Sub.TLabel").pack(anchor="w", pady=(0, 6))
+        ttk.Button(bottom, text="Open firmware\u2026", command=self.open_source).pack(fill="x")
+        vf = self.ver_row = ttk.Frame(bottom)
+        vf.pack(anchor="w", pady=(6, 4))
+        ttk.Label(vf, text="Build version").pack(side="left")
+        self.ver_var, self.l_ver, self.e_ver = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.ver_entry = ttk.Entry(vf, textvariable=self.ver_var, width=6)
+        self.ver_entry.pack(side="left", padx=8)
+        ttk.Label(bottom, text="Your settings, as a file", style="Hint.TLabel").pack(anchor="w", pady=(0, 3))
+        two = ttk.Frame(bottom)
+        two.pack(fill="x")
+        ttk.Button(two, text="Load\u2026", command=self.load_settings).pack(side="left", fill="x", expand=True)
+        ttk.Button(two, text="Save\u2026", command=self.save_settings).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
         main = ttk.Frame(outer)
         main.pack(side="left", fill="both", expand=True)
         self.pages_holder = ttk.Frame(main, padding=(18, 14))
-        self.pages_holder.pack(fill="both", expand=True)
+        self.wrapped = {}
+        self.pages_holder.bind("<Configure>", self._wrap)
         self.pages = {}
         for key, builder in (("start", self._page_start), ("modes", self._page_modes),
                              ("features", self._page_features), ("sticks", self._page_sticks), ("lights", self._page_lights),
                              ("l_modes", self._page_l_modes), ("l_fixes", self._page_l_fixes), ("l_controls", self._page_l_controls),
                              ("l_light", self._page_l_light),
-                             ("build", self._page_build), ("recovery", self._page_recovery)):
+                             ("e_modes", self._page_e_modes), ("e_fixes", self._page_e_fixes), ("e_lights", self._page_e_lights),
+                             ("e_power", self._page_e_power),
+                             ("build", self._page_build), ("recovery", self._page_recovery), ("look", self._page_look)):
             f = ttk.Frame(self.pages_holder)
             builder(f)
             self.pages[key] = f
 
-        # fold-away log
-        logbar = ttk.Frame(main, padding=(18, 0, 18, 6))
-        logbar.pack(fill="x")
-        self.log_shown = True
-        self.log_btn = ttk.Button(logbar, text="Hide log", command=self.toggle_log)
-        self.log_btn.pack(side="left")
+        # status bar and fold-away log, at the bottom
+        bar = ttk.Frame(main, padding=(18, 8, 18, 10))
+        bar.theme_part = "Side."
+        bar.pack(side="bottom", fill="x")
+        self.dot = tk.Canvas(bar, width=12, height=12, highlightthickness=0, bd=0)
+        self.dot_id = self.dot.create_oval(1, 1, 11, 11, width=0, fill="#888888")
+        self.dot.pack(side="left", padx=(0, 7))
+        self.dev_text = tk.StringVar(value="\u2026")
+        ttk.Label(bar, textvariable=self.dev_text).pack(side="left")
         self.status_var = tk.StringVar(value="Ready")
-        ttk.Label(logbar, textvariable=self.status_var, style="Sub.TLabel").pack(side="left", padx=10)
-        ttk.Button(logbar, text="Save log…", command=self.save_log).pack(side="right")
-        ttk.Button(logbar, text="Clear", command=self.clear_log).pack(side="right", padx=6)
-        if sv_ttk:
-            ttk.Button(logbar, text="Light / dark", command=self.toggle_theme).pack(side="right")
-        self.logframe = ttk.Frame(main, padding=(18, 0, 18, 14))
-        self.logframe.pack(fill="both")
+        ttk.Label(bar, textvariable=self.status_var, style="Sub.TLabel").pack(side="left", padx=18)
+        self.log_btn = ttk.Button(bar, text="Show log", command=self.toggle_log)
+        self.log_btn.pack(side="right")
+        self.logframe = ttk.Frame(main, padding=(18, 8, 18, 0))
+        lb = ttk.Frame(self.logframe)
+        lb.pack(side="bottom", fill="x", pady=(6, 8))
+        ttk.Button(lb, text="Save log\u2026", command=self.save_log).pack(side="left")
+        ttk.Button(lb, text="Clear", command=self.clear_log).pack(side="left", padx=6)
+        self.log_shown = False
         self.logbox = tk.Text(self.logframe, height=9, wrap="word", state="disabled", relief="flat", bd=0,
-                              font=("TkFixedFont", 9), bg="#1c1c1c", fg="#d8dee4", insertbackground="#fff",
-                              padx=8, pady=6)
+                              font=("TkFixedFont", 9), highlightthickness=0, padx=10, pady=8)
         sb = ttk.Scrollbar(self.logframe, orient="vertical", command=self.logbox.yview)
         self.logbox.config(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.logbox.pack(side="left", fill="both", expand=True)
+        self.pages_holder.pack(side="top", fill="both", expand=True)
 
     def page_header(self, f, title, sub):
         ttk.Label(f, text=title, style="Title.TLabel").pack(anchor="w")
@@ -621,16 +452,23 @@ class App:
         """A vertically scrolling frame filling the rest of a page (for pages taller than the window)."""
         outer = ttk.Frame(parent)
         outer.pack(fill="both", expand=True)
-        bg = ttk.Style().lookup("TFrame", "background") or None
-        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0, **({"background": bg} if bg else {}))
-        bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+        gutter = ttk.Frame(outer, width=12)         # fixed width, so that showing the bar never changes the layout
+        bar = ttk.Scrollbar(gutter, orient="vertical", command=canvas.yview)
+
+        def moved(lo, hi):
+            bar.set(lo, hi)
+            if float(lo) <= 0 and float(hi) >= 1:
+                bar.place_forget()
+            else:
+                bar.place(relx=1, x=0, y=0, anchor="ne", relheight=1)
         inner = ttk.Frame(canvas)
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.configure(yscrollcommand=bar.set)
+        canvas.configure(yscrollcommand=moved)
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        gutter.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
 
         def wheel(e):
             if canvas.yview() != (0.0, 1.0):
@@ -653,26 +491,57 @@ class App:
         if runner.restart_as_admin():
             self.root.destroy()
 
-    def card(self, parent, title, **pack):
-        c = ttk.LabelFrame(parent, text=title, padding=(14, 10))
-        c.pack(fill="x", pady=(0, 12), **pack)
+    def card(self, parent, title, help_text="", **pack):
+        """A titled box. Returns the frame for its contents; .outer is the box itself."""
+        outer = ttk.Frame(parent, style="Card.Outer.TFrame", padding=(16, 12, 16, 14))
+        outer.theme_part = "Card."
+        outer.pack(fill="x", pady=(0, 12), **pack)
+        head = ttk.Frame(outer)
+        head.pack(anchor="w", pady=(0, 8))
+        ttk.Label(head, text=title, style="Head.TLabel").pack(side="left")
+        if help_text:
+            self._help(outer, help_text, head)
+        c = ttk.Frame(outer)
+        c.pack(fill="x")
+        c.outer = outer
         return c
 
     def show_page(self, key):
         for k, f in self.pages.items():
             f.pack_forget()
             self.nav[k].config(style="Nav.TButton")
+        if self.page_now != key and self.busy is False:
+            self.root.focus_set()
         self.pages[key].pack(fill="both", expand=True)
         self.page_now = key
-        if sv_ttk:
-            self.nav[key].config(style="Accent.TButton")
+        self.nav[key].config(style="NavOn.TButton")
+        self.root.after_idle(self._wrap)
+
+    def _wrap(self, _e=None):
+        """Let long texts wrap earlier when the window is narrow."""
+        holder = self.pages_holder
+        width = holder.winfo_width()
+        if width == self.wrapped.get(self.page_now) or width < 50:
+            return
+        self.wrapped[self.page_now] = width
+        todo = list(self.pages[self.page_now].winfo_children())
+        while todo:
+            w = todo.pop()
+            todo += w.winfo_children()
+            if w.winfo_class() == "TLabel":
+                full = getattr(w, "full_wrap", None)
+                if full is None:
+                    full = w.full_wrap = int(str(w.cget("wraplength")) or 0)
+                if full:
+                    left = w.winfo_rootx() - holder.winfo_rootx() if w.winfo_ismapped() else 40
+                    w.configure(wraplength=max(200, min(full, width - left - 48)))
 
     def toggle_log(self):
         if self.log_shown:
             self.logframe.pack_forget()
             self.log_btn.config(text="Show log")
         else:
-            self.logframe.pack(fill="both")
+            self.logframe.pack(side="bottom", fill="both", before=self.pages_holder)
             self.log_btn.config(text="Hide log")
         self.log_shown = not self.log_shown
 
@@ -680,7 +549,8 @@ class App:
     def _page_start(self, f):
         self.page_header(f, "Get started", "First a backup of your controller's own firmware, then your settings "
                          "are built into that firmware. No download needed for the NYXI Chaos (original firmware "
-                         "or a build from this app), ECHTPower 1.05, and the Warrior Lite 1.69 and 1.71.")
+                         "or a build from this app), ECHTPower 1.05, Warrior Lite 1.69 and 1.71, and ES01 1.17.")
+        f = self.scroll_area(f)
         st = "normal" if CAN_TALK else "disabled"
         self.step_vars = [tk.StringVar() for _ in range(3)]
         c = self.card(f, "Step 1: recovery mode")
@@ -689,7 +559,7 @@ class App:
             "controller restarts in recovery mode by itself.")).pack(anchor="w")
         row = ttk.Frame(c)
         row.pack(anchor="w", pady=(10, 0))
-        self.start_enter_btn = ttk.Button(row, text="Start recovery mode", command=self.rec_enter, state=st)
+        self.start_enter_btn = ttk.Button(row, text="Start recovery mode", command=self.rec_enter, state=st, style="Accent.TButton")
         self.start_enter_btn.pack(side="left")
         ttk.Label(row, textvariable=self.step_vars[0], style="Sub.TLabel").pack(side="left", padx=12)
         row = ttk.Frame(c)
@@ -712,7 +582,7 @@ class App:
 
         c = self.card(f, "Step 3: your settings, then build and flash")
         ttk.Label(c, wraplength=740, justify="left", text=(
-            "The settings already in your firmware are filled in. Change what you like on the Firmware mods "
+            "The settings already in your firmware are filled in. Change what you like on the settings "
             "pages, then Build and flash with the controller in update mode.")).pack(anchor="w")
         row = ttk.Frame(c)
         row.pack(anchor="w", pady=(10, 0))
@@ -754,7 +624,8 @@ class App:
     def _page_modes(self, f):
         self.page_header(f, "Modes and names", "Which mode the controller picks when pairing starts, and the "
                          "names it shows. These are written into the firmware when you build.")
-        po = self.card(f, "Mode when pairing starts (hold the sync button plus a button)")
+        f = self.scroll_area(f)
+        po = self.card(f, "Which button starts which mode (hold it and press sync)")
         self.ds4_var = tk.BooleanVar()
         ttk.Checkbutton(po, text="PS4 controller in place of Generic (DInput)", variable=self.ds4_var,
                         command=self._ps4_toggled).grid(row=0, column=0, columnspan=4, sticky="w")
@@ -763,29 +634,23 @@ class App:
             "PlayStation icons, gyro, rumble, battery, and games can colour the ring like a light bar. For PCs, "
             "Steam and Android; PlayStation consoles will not accept it. Pair again after flashing.")
                   ).grid(row=1, column=0, columnspan=4, sticky="w", padx=(26, 0), pady=(0, 10))
-        ttk.Label(po, text="Sync alone (3 s)").grid(row=2, column=0, sticky="w", pady=3)
+        self.mode_btn, self.mode_btn_cb, self.mode_name = {}, {}, {}
+        for r, m in enumerate(("xbox", "switch", "generic")):
+            self.mode_name[m] = ttk.Label(po, text=MODE_LABELS[m])
+            self.mode_name[m].grid(row=2 + r, column=0, sticky="w", pady=4)
+            v = self.mode_btn[m] = tk.StringVar(value=NOT_USED)
+            cb = self.mode_btn_cb[m] = ttk.Combobox(po, textvariable=v, state="readonly", width=22)
+            cb.grid(row=2 + r, column=1, sticky="w", padx=(14, 0))
+            cb.bind("<<ComboboxSelected>>", lambda _e: self._mode_values())
+        ttk.Label(po, text="Sync alone (hold 3 seconds)").grid(row=5, column=0, sticky="w", pady=(10, 4))
         self.none_var = tk.StringVar()
-        self.mode_combos = []
-        cb = ttk.Combobox(po, textvariable=self.none_var, state="readonly", width=20)
-        cb.grid(row=2, column=1, sticky="w", padx=(10, 30))
-        self.mode_combos.append((cb, False))
-        self.btn_vars = {}
-        for i, (key, label, _b, _m, tested) in enumerate(F.BUTTONS):
-            r, c = 3 + i % 6, (i // 6) * 2
-            ttk.Label(po, text=f"Sync + {label}" + ("" if tested else "  *")).grid(row=r, column=c, sticky="w",
-                                                                                  pady=3)
-            v = tk.StringVar()
-            cb = ttk.Combobox(po, textvariable=v, state="readonly", width=20)
-            cb.grid(row=r, column=c + 1, sticky="w", padx=(10, 30))
-            self.mode_combos.append((cb, True))
-            self.btn_vars[key] = v
+        self.none_cb = ttk.Combobox(po, textvariable=self.none_var, state="readonly", width=22)
+        self.none_cb.grid(row=5, column=1, sticky="w", padx=(14, 0), pady=(10, 4))
         ttk.Label(po, style="Hint.TLabel", wraplength=720, justify="left", text=(
-            "Several buttons can share a mode; if more than one is held, the first in the list wins. "
-            "* not yet tried on a controller. L3 is left out: holding it while plugging in opens update mode. "
-            "Sync alone: hold it 3 seconds.")
-                  ).grid(row=9, column=0, columnspan=4, sticky="w", pady=(8, 0))
+            "A button that is in use is not offered for the other modes. * not yet tried on a controller. L3 is left out: "
+            "holding it while plugging in opens update mode.")
+                  ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(8, 0))
         self._mode_values()
-
 
         nm = self.card(f, "Bluetooth names")
         g = ttk.Frame(nm)
@@ -808,10 +673,16 @@ class App:
             lab["generic"] = PS4_LABEL
         return lab
 
+    BTN_LABELS = {k: lab + ("" if tested else "  *") for k, lab, _b, _m, tested in F.BUTTONS}
+
     def _mode_values(self):
-        lab = list(self._mode_labels().values())
-        for cb, with_none in self.mode_combos:
-            cb.config(values=([NOT_USED] if with_none else []) + lab)
+        """Offer each mode only the buttons that the other modes do not use."""
+        lab = self._mode_labels()
+        for m, cb in self.mode_btn_cb.items():
+            used = {v.get() for o, v in self.mode_btn.items() if o != m}
+            cb.config(values=[NOT_USED] + [t for t in self.BTN_LABELS.values() if t not in used])
+            self.mode_name[m].config(text=lab[m])
+        self.none_cb.config(values=list(lab.values()))
 
     def _mode_key(self, label):
         for k, v in MODE_LABELS.items():
@@ -821,11 +692,10 @@ class App:
 
     def _ps4_toggled(self):
         """Relabel Generic as PS4 (or back) everywhere, keeping each button's choice."""
-        keys = [self._mode_key(cb.get()) for cb, _ in self.mode_combos]
+        none = self._mode_key(self.none_var.get())
         self._mode_values()
-        lab = self._mode_labels()
-        for (cb, _), k in zip(self.mode_combos, keys):
-            cb.set(lab[k] if k else NOT_USED)
+        if none:
+            self.none_var.set(self._mode_labels()[none])
         ps4 = self.ds4_var.get()
         for k, cells in self.c_name_cells.items():          # PS4 mode takes the place of Generic
             for w in cells:
@@ -833,7 +703,8 @@ class App:
 
     def _page_sticks(self, f):
         self.page_header(f, "Sticks", "Dead zone, full tilt and shape of both sticks. Written into the firmware when you "
-                         "build. New: tested in an emulator of the chip, not yet on a real controller.")
+                         "build. New: tested in an emulator of the chip.")
+        f = self.scroll_area(f)
         c = self.card(f, "Sticks")
         self.c_shape, self.c_dead, self.c_full = tk.StringVar(), tk.StringVar(), tk.StringVar()
         cb, _ = self._choice(c, "Shape", self.c_shape, C_SHAPE_LABELS,
@@ -870,9 +741,14 @@ class App:
                      "button still pairs. If that mode has no device yet it pairs instead, and the new mode is "
                      "only kept once a device connects (a failed try leaves the old mode in place).",
                      command=self._profiles_state)
+        self.home_var = tk.BooleanVar(value=True)
+        self.home_cb = self._option(
+            c, self.home_var, "Reconnect with Home (needs the option above)",
+            "With the controller off, press Home together with a mode button, in any order: that mode and its last "
+            "device. This also works while it is already reconnecting. Home alone still goes to the last device.")
         self.profiles_var = tk.BooleanVar()
         self.profiles_cb = self._option(
-            c, self.profiles_var, "D-pad device profiles (advanced; needs the option above)",
+            c, self.profiles_var, "D-pad device profiles (advanced; needs switching without pairing)",
             "Up to 6 saved pairings, each a D-pad direction plus a mode. Pair and save: sync + D-pad + mode "
             "button (for example your PC as Up in Xbox mode, your brother's as Down in Generic). Reconnect: "
             "Capture + D-pad + mode button + sync, from off. A direction with no device saved for that mode "
@@ -924,11 +800,15 @@ class App:
                 row=k // 2, column=2 * (k % 2) + 1, pady=3)
 
         x = self.card(area, "Fixes")
-        self.xrumble_var, self.turbo_off_var = tk.BooleanVar(), tk.BooleanVar()
+        self.xrumble_var, self.turbo_off_var, self.keep_var = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
         self._option(x, self.xrumble_var, "Fix Xbox-mode rumble on Linux",
                      "The stock firmware only starts the motors when the trigger-motor bits are set, so rumble "
                      "from the Linux driver (and some games) never arrived. Steam was not affected. Safe to "
                      "leave on.")
+        self._option(x, self.keep_var, "Stay connected on USB (new)",
+                     "Stock restarts USB after about a tenth of a second when no program reads the controller. On Linux "
+                     "that looks like endless connecting and disconnecting. This stops the restart. The app finds the place "
+                     "in your firmware and runs that piece of code before and after the change to check the result.")
         self._option(x, self.turbo_off_var, "Turn off rapid-fire",
                      "Turbo + a button no longer sets rapid-fire, and saved rapid-fire buttons are cleared. "
                      "Turbo recovery and Turbo + L3/R3 light controls still work.")
@@ -937,27 +817,29 @@ class App:
             "full-range stick calibration, like a real Pro Controller.")).pack(anchor="w", pady=(8, 0))
 
     def _option(self, parent, var, title, hint, command=None):
-        cb = ttk.Checkbutton(parent, text=title, variable=var, command=command)
-        cb.pack(anchor="w", pady=(6, 0))
-        ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=700, justify="left").pack(
-            anchor="w", padx=(26, 0), pady=(0, 4))
+        row = ttk.Frame(parent)
+        row.pack(anchor="w", pady=(4, 0))
+        cb = ttk.Checkbutton(row, text=title, variable=var, command=command)
+        cb.pack(side="left")
+        if hint:
+            self._help(parent, hint, row, 40)
         return cb
 
     def _profiles_state(self):
         on = self.mswitch_var.get()
-        self.profiles_cb.config(state="normal" if on else "disabled")
+        for cb in (self.home_cb, self.profiles_cb):
+            cb.config(state="normal" if on else "disabled")
         if not on:
             self.profiles_var.set(False)
 
     def _choice(self, parent, title, var, labels, hint):
         row = ttk.Frame(parent)
-        row.pack(anchor="w", pady=(10, 0))
+        row.pack(anchor="w", pady=(8, 0))
         ttk.Label(row, text=title).pack(side="left")
-        cb = ttk.Combobox(row, textvariable=var, state="readonly", width=28, values=list(labels.values()))
-        cb.pack(side="left", padx=10)
-        text = ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=700, justify="left")
-        text.pack(anchor="w", pady=(2, 4))
-        return cb, text
+        cb = ttk.Combobox(row, textvariable=var, state="readonly", values=list(labels.values()),
+                          width=max(16, max(len(t) for t in labels.values()) + 1))
+        cb.pack(side="left", padx=(12, 0))
+        return cb, self._help(parent, hint, row)
 
     def _page_lights(self, f):
         self.page_header(f, "Lights", "The ring's preset colours and effects (Turbo + L3 or R3 steps through the "
@@ -1005,7 +887,7 @@ class App:
             cbx.grid(row=r, column=6, padx=(10, 4))
             cbx.bind("<<ComboboxSelected>>", lambda e, k=k: self._pl_effect(k))
             self.pl_fx_vars.append(fv)
-            ttk.Button(g, text="Edit…", width=6, command=lambda k=k: PresetEditor(self, k)).grid(row=r, column=7)
+            ttk.Button(g, text="Edit…", width=6, command=lambda k=k: PresetEditor(self, k, ChaosPresets(self))).grid(row=r, column=7)
             self.pl_prev.append(RingPreview(g, size=12))
             self.pl_prev[-1].grid(row=r, column=8, padx=(10, 0))
         ttk.Label(cp, style="Hint.TLabel", wraplength=740, justify="left", text=(
@@ -1052,7 +934,6 @@ class App:
         self.fx_sims = [ringfx.FxState() for _ in range(8)]
         self.fx_t0 = time.monotonic()
         self.fx_last = [0] * 8
-        self.editors = {}
         self.root.after(60, self._animate)
 
     # ------------------------------------------------------------ custom presets
@@ -1073,8 +954,9 @@ class App:
             self.pl_fx_vars[k].set(FX_LABELS[pl["effect"][k]])
             for sw in self.pl_swatches[k]:
                 sw.refresh()
-        for ed in list(self.editors.values()):
-            ed.refresh()
+        for (kind, _), ed in list(self.editors.items()):
+            if kind == "chaos":
+                ed.refresh()
 
     def preset_frame(self, k, now_ms):
         """What preset k shows at now_ms (RGB, 12 values), stepping the model in 5 ms ticks."""
@@ -1102,13 +984,16 @@ class App:
                     on = r["on"].get()
                     e = self._light_entry(n) if on else lite.light("static", [lite.STOCK_COLORS[n]])
                     r["dot"].itemconfig(r["oval"], fill="#%02x%02x%02x" % lite.light_at(e, now // 5))
-            if self.page_now == "lights" or self.editors:
+            for page, kind, frame, shown in (("lights", "chaos", self.preset_frame, self.pl_prev),
+                                             ("e_lights", "es01", self.es_frame, self.e_prev)):
                 for k in range(8):
-                    fr = self.preset_frame(k, now)
-                    if self.page_now == "lights":
-                        self.pl_prev[k].show(fr)
-                    if k in self.editors:
-                        self.editors[k].preview.show(fr)
+                    ed = self.editors.get((kind, k))
+                    if self.page_now == page or ed:
+                        fr = frame(k, now)
+                        if self.page_now == page:
+                            shown[k].show(fr)
+                        if ed:
+                            ed.preview.show(fr)
         finally:
             self.root.after(40, self._animate)
 
@@ -1125,7 +1010,7 @@ class App:
     def _page_l_modes(self, f):
         self.page_header(f, "Modes and names", self.LITE_NOTE)
         self.lv = {k: tk.BooleanVar() for k in ("xbox_rumble_fix", "keep_pairings", "switch_positions",
-                                                "turbo_off", "turbo_recovery", "ps4", "ps4_lightbar")}
+                                                "turbo_off", "turbo_recovery", "ps4", "ps4_lightbar", "usb_keep", "low_battery")}
         area = self.scroll_area(f)
         c = self.card(area, "Mode buttons (hold the button and press sync to pair)")
         self._lite_only("keep_pairings", c, lambda: self._lite_modes(c))
@@ -1259,17 +1144,24 @@ class App:
 
     def _page_l_fixes(self, f):
         self.page_header(f, "Fixes and shortcuts", self.LITE_NOTE)
+        f = self.scroll_area(f)
         v = self.lv
         c = self.card(f, "Fixes")
         self._lite_only("xbox_rumble_fix", c, lambda: self._option(
             c, v["xbox_rumble_fix"], "Fix Xbox-mode rumble on Linux",
                      "Stock only starts the motors when the trigger-motor bits are set, so rumble from the Linux "
                      "driver (and some games) never arrived. Same bug and fix as on the Chaos."))
+        self._lite_only("usb_keep", c, lambda: self._option(
+            c, v["usb_keep"], "Stay connected on USB (new)",
+                     "Stock restarts USB after about a tenth of a second when no program reads the controller. On Linux "
+                     "that looks like endless connecting and disconnecting. This stops the restart. The app finds the place "
+                     "in your firmware and runs that piece of code before and after the change to check the result."))
         c = self.card(f, "Built-in shortcuts (stock firmware)")
         ttk.Label(c, wraplength=720, justify="left", text=SHORTCUTS).pack(anchor="w")
 
     def _page_l_controls(self, f):
         self.page_header(f, "Sticks and buttons", self.LITE_NOTE)
+        f = self.scroll_area(f)
         v = self.lv
         c = self.card(f, "Sticks")
         self.l_dead, self.l_full, self.l_shape = tk.StringVar(), tk.StringVar(), tk.StringVar()
@@ -1312,9 +1204,13 @@ class App:
 
     def _page_l_light(self, f):
         self.page_header(f, "Light and power", self.LITE_NOTE)
+        f = self.scroll_area(f)
         v = self.lv
         c = self.card(f, "Main light")
         self._lite_only("lights", c, lambda: self._lite_lights(c))
+        self._lite_only("low_battery", c, lambda: self._option(
+            c, v["low_battery"], "Low-battery warning", "Below about 10 % (3.50 V) the main light pulses red for 1.5 seconds every "
+            "10 seconds, in every mode. It stops while the controller is plugged in. The stock firmware shows nothing."))
         c = self.card(f, "Power and recovery")
         self.l_idle = tk.StringVar()
         self._lite_only("idle_minutes", c, lambda: self._choice(
@@ -1349,8 +1245,7 @@ class App:
             row["n_cb"].grid(row=r, column=5, padx=10)
             for w in (cb, row["speed_cb"], row["n_cb"]):
                 w.bind("<<ComboboxSelected>>", touch)
-            row["dot"] = tk.Canvas(g, width=30, height=26, highlightthickness=0, bd=0,
-                                   background=ttk.Style().lookup("TFrame", "background") or "#1c1c1c")
+            row["dot"] = tk.Canvas(g, width=30, height=26, highlightthickness=0, bd=0)
             row["oval"] = row["dot"].create_oval(4, 2, 26, 24, fill="#000000", outline="#555")
             row["dot"].grid(row=r, column=1, padx=(0, 10))
             row["cells"] = (row["cb"], cb, box, row["dot"])
@@ -1364,7 +1259,7 @@ class App:
         ttk.Label(c, style="Hint.TLabel", wraplength=720, justify="left", text=(
             "Only modes that are turned on under Modes and names are listed. Stock shows green, blue, magenta and white, "
             "at 5 %. Unticked modes stay stock. Effects run while "
-            "connected or on USB; pairing and reconnecting blink in colour 1, and low battery shows as before. "
+            "connected or on USB; pairing and reconnecting blink in colour 1. "
             "Brighter lights use more battery. Strobe flashes up to 3 times a second.")).pack(anchor="w", pady=(6, 0))
 
     def _light_changed(self, name, tick=True):
@@ -1446,23 +1341,32 @@ class App:
                          "the options you chose, checks it, and flashes it. Built from the updater .exe, the saved "
                          ".exe also works as a normal updater on Windows. \"Build version\" on the left is your own "
                          "number (1.00 to 9.99), to tell your builds apart.")
-        t = self.trial_card = ttk.LabelFrame(f, text="Untested firmware version", padding=(14, 10))
+        f = self.scroll_area(f)
+        t = self.trial_card = self.card(f, "Untested firmware version")
         self.trial_text, self.trial_ok = tk.StringVar(), tk.BooleanVar()
         ttk.Label(t, textvariable=self.trial_text, wraplength=740, justify="left").pack(anchor="w")
         ttk.Checkbutton(t, text="I flashed the first build, and recovery mode opens with the button held",
                         variable=self.trial_ok, command=self._trial_checked).pack(anchor="w", pady=(8, 0))
-        b1 = self.build_card = self.card(f, "1. Build")
+        b0 = self.build_card = self.card(f, "All in one")
+        row = ttk.Frame(b0)
+        row.pack(anchor="w")
+        self.both_btn = ttk.Button(row, text="Build and flash", style="Accent.TButton", state="disabled",
+                                   command=lambda: self.build(True))
+        self.both_btn.pack(side="left")
+        ttk.Label(row, style="Sub.TLabel", text="Put the controller in update mode first: off, hold L3, plug it in.").pack(
+            side="left", padx=14)
+        self.build_state = tk.StringVar(value="Not built yet")
+        ttk.Label(b0, textvariable=self.build_state, style="Sub.TLabel", wraplength=740).pack(anchor="w", pady=(8, 0))
+
+        b1 = self.card(f, "Step 1: build")
         row = ttk.Frame(b1)
         row.pack(anchor="w")
-        self.build_btn = ttk.Button(row, text="Build firmware", style="Accent.TButton" if sv_ttk else "TButton",
-                                    command=self.build)
+        self.build_btn = ttk.Button(row, text="Build firmware", command=self.build)
         self.build_btn.pack(side="left")
-        self.save_btn = ttk.Button(row, text="Save updater .exe…", command=self.save_built, state="disabled")
+        self.save_btn = ttk.Button(row, text="Save build\u2026", command=self.save_built, state="disabled")
         self.save_btn.pack(side="left", padx=8)
-        self.build_state = tk.StringVar(value="Not built yet")
-        ttk.Label(b1, textvariable=self.build_state, style="Sub.TLabel").pack(anchor="w", pady=(8, 0))
 
-        b2 = self.card(f, "2. Flash")
+        b2 = self.card(f, "Step 2: flash")
         ttk.Label(b2, justify="left", text=(
             "Update mode: turn the controller off, unplug it, hold L3 and plug it in.\n"
             "Keep it plugged in. A \"No such device\" line at the very end is normal: the controller restarts.")
@@ -1491,6 +1395,7 @@ class App:
         self.page_header(f, "Recovery and backup", "Back up your controller's own firmware, with no download: the "
                          "backup is taken in the chip's built-in recovery mode, which cannot be erased. A backup "
                          "of your own firmware is also what you can build modified firmware from.")
+        f = self.scroll_area(f)
         st = "normal" if CAN_TALK else "disabled"
         c = self.card(f, "Controller stuck in recovery mode? Repair it")
         ttk.Label(c, wraplength=740, justify="left", text=(
@@ -1521,7 +1426,7 @@ class App:
             "Reads the whole flash twice and saves it only if both reads match. Then writes a new startup area "
             "built from your own firmware, so the controller starts as before. The new startup area also lets "
             "you reach recovery mode any time: hold Turbo while plugging in. On the Warrior Lite that comes with "
-            "your first build (hold the gear button).")).pack(anchor="w")
+            "your first build (hold the gear button), on the ES01 too (hold Turbo).")).pack(anchor="w")
         row = ttk.Frame(c)
         row.pack(anchor="w", pady=(10, 0))
         self.rec_dump_btn = ttk.Button(row, text="Back up and restart firmware…", command=self.rec_backup,
@@ -1544,10 +1449,52 @@ class App:
         self._admin_note(c)
         self.root.after(500, self._dev_tick)
 
+    def _page_look(self, f):
+        self.page_header(f, "Appearance", "Pick a theme; it is used at once and remembered.")
+        f = self.scroll_area(f)
+        c = self.card(f, "Dark themes")
+        self.tiles = {}
+        self._tiles(c, [n for n, t in theme.THEMES.items() if t[0]])
+        c = self.card(f, "Light themes")
+        self._tiles(c, [n for n, t in theme.THEMES.items() if not t[0]])
+        c = self.card(f, "Explanations")
+        ttk.Checkbutton(c, text="Always show the explanations, not only behind the ?", variable=self.full_help,
+                        command=self._toggle_help).pack(anchor="w")
+        self._mark_tile()
+
+    def _tiles(self, c, names):
+        """Small pictures of the themes, to click on."""
+        g = ttk.Frame(c)
+        g.pack(anchor="w")
+        for i, n in enumerate(names):
+            p = theme.palette(n)
+            t = tk.Canvas(g, width=138, height=74, highlightthickness=2, bd=0, background=p["bg"], cursor="hand2", takefocus=1)
+            t.theme_back = False
+            t.create_rectangle(0, 0, 34, 80, fill=p["side"], width=0)
+            for y in (12, 24, 36):
+                t.create_line(8, y, 26, y, fill=p["accent"] if y == 12 else p["muted"], width=3)
+            t.create_rectangle(42, 10, 132, 48, fill=p["card"], outline=p["border"])
+            t.create_line(50, 20, 96, 20, fill=p["text"], width=3)
+            t.create_line(50, 30, 84, 30, fill=p["muted"], width=2)
+            t.create_rectangle(104, 34, 126, 42, fill=p["accent"], width=0)
+            t.create_text(42, 61, text=n, anchor="w", fill=p["text"], font="TkDefaultFont")
+            t.grid(row=i // 5, column=i % 5, padx=(0, 10), pady=(0, 10))
+            for ev in ("<Button-1>", "<Return>", "<space>"):
+                t.bind(ev, lambda _e, n=n: self.set_theme(n))
+            self.tiles[n] = t
+
+    def _mark_tile(self):
+        for n, t in self.tiles.items():
+            on = n == self.theme_var.get()
+            t.configure(highlightbackground=self.theme.p["accent"] if on else theme.palette(n)["border"],
+                        highlightcolor=self.theme.p["text"])
+
     def _dev_tick(self):
         """Refresh what is plugged in and enable only the recovery buttons that fit."""
         state, text = devices.mode()
         self.dev_text.set(text)
+        self.dot.itemconfig(self.dot_id, fill=self.theme.p[{devices.NONE: "off_text", devices.NORMAL: "good", devices.UPDATE: "accent",
+                                                           devices.RECOVERY: "warn"}[state]])
         if CAN_TALK:
             self.rec_enter_btn.config(state="normal" if state == devices.UPDATE else "disabled")
             rec = "normal" if state == devices.RECOVERY else "disabled"
@@ -1564,26 +1511,35 @@ class App:
     # ------------------------------------------------------------ config <-> UI
     def _load_cfg_into_ui(self):
         self._load_lite_ui()
+        self._load_es_ui()
         c = F.normalize(self.cfg)
         self.chaos_target = c["target"]
-        self.target_var.set("lite" if self.is_lite() else c["target"])
+        self.target_var.set(self._selected())
         self.ver_var.set(c["version"])
         self.ds4_var.set(c.get("ds4", False))
         self._mode_values()
         lab = self._mode_labels()
         self.none_var.set(lab[c["power_on"]["none"]])
-        for k, v in self.btn_vars.items():
+        for v in self.mode_btn.values():
+            v.set(NOT_USED)
+        for k in self.BTN_LABELS:                       # in the firmware's order; one button per mode since 2.6
             m = c["power_on"]["buttons"].get(k)
-            v.set(lab[m] if m else NOT_USED)
+            if m and self.mode_btn[m].get() == NOT_USED:
+                self.mode_btn[m].set(self.BTN_LABELS[k])
+            elif m:
+                self.log(f"[info] {self.BTN_LABELS[k].rstrip(' *')} also started {lab[m]} mode. Each mode has one button now, so it is left out.")
+        self._mode_values()
         self.meter_var.set(c["battery_meter"])
         for v, x in zip(self.level_vars, c.get("battery_levels", F.METER_LEVELS_STOCK)):
             v.set(str(x))
         self.turbo_rec_var.set(c.get("turbo_recovery", False))
         self.charger_var.set(c["charger_nyxi"])
         self.turbo_off_var.set(c.get("turbo_off", False))
+        self.keep_var.set(c.get("usb_keep", False))
         self.motion_var.set(c.get("motion_fast", False))
         self.lowbat_var.set(c.get("low_battery", False))
         self.mswitch_var.set(c.get("mode_switch", False))
+        self.home_var.set(c.get("home_switch", True))
         self.profiles_var.set(c.get("profiles", False))
         self._profiles_state()
         for v, b in zip(self.back_vars, c.get("back_buttons") or ["stock"] * 4):
@@ -1618,11 +1574,10 @@ class App:
 
     def _read_ui(self):
         c = self.cfg
-        c["target"] = self.target_var.get()
+        c["target"] = self.chaos_target
         c["version"] = self.ver_var.get().strip()
         c["power_on"] = {"none": self._mode_key(self.none_var.get()),
-                         "buttons": {k: self._mode_key(v.get()) for k, v in self.btn_vars.items()
-                                     if v.get() != NOT_USED}}
+                         "buttons": {k: m for k, t in self.BTN_LABELS.items() for m, v in self.mode_btn.items() if v.get() == t}}
         c["battery_meter"] = self.meter_var.get()
         try:
             c["battery_levels"] = [int(v.get()) for v in self.level_vars]
@@ -1632,10 +1587,11 @@ class App:
         c["turbo_recovery"] = self.turbo_rec_var.get()
         c["charger_nyxi"] = self.charger_var.get()
         c["turbo_off"] = self.turbo_off_var.get()
+        c["usb_keep"] = self.keep_var.get()
         c["motion_fast"] = self.motion_var.get()
         c["ds4"] = self.ds4_var.get()
         c["low_battery"] = self.lowbat_var.get()
-        c["mode_switch"] = self.mswitch_var.get()
+        c["mode_switch"], c["home_switch"] = self.mswitch_var.get(), self.home_var.get()
         c["profiles"] = self.profiles_var.get() and c["mode_switch"]
         c["back_buttons"] = [next((k for k, t in BACK_LABELS.items() if t == v.get()), "stock")
                              for v in self.back_vars]
@@ -1657,15 +1613,15 @@ class App:
         """A controller was selected: show its tabs and the firmware opened for it."""
         new = self.target_var.get()
         if self.busy:
-            self.target_var.set("lite" if self.is_lite() else self.chaos_target)
+            self.target_var.set(self._selected())
             self.log("Wait for the current step to finish before changing the controller.")
             return
         self._remember(controller=new)
-        self._switch_family("lite" if new == "lite" else "chaos")
+        self._switch_family(FAMILY[new])
         self._set_label(self.src_label)
         self.build_state.set("Ready to build" if self.source else "")
         self._show_family()
-        if new == "lite" or new == self.chaos_target:
+        if FAMILY[new] != "chaos" or new == self.chaos_target:
             return
         self.chaos_target = new
         if new == "ech":
@@ -1690,7 +1646,7 @@ class App:
         path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("Settings", "*.json")])
         if path:
             try:
-                cfg = self._read_lite_ui() if self.is_lite() else self._read_ui()
+                cfg = self._read_family()
                 with open(path, "w", encoding="utf-8") as fh:
                     json.dump(cfg, fh, indent=2)
             except (OSError, fw.FirmwareError) as e:
@@ -1704,11 +1660,14 @@ class App:
             try:
                 with open(path, encoding="utf-8") as fh:
                     raw = json.load(fh)
-                if (raw.get("target") == "lite") != self.is_lite():
+                if FAMILY.get(raw.get("target"), "chaos") != self.family:
                     raise ValueError("These settings are for another controller. Select it on the left first.")
                 if self.is_lite():
                     lite.check(raw)
                     self.lite_cfg = lite.normalize(raw)
+                elif self.is_es():
+                    es01.check(raw)
+                    self.es_cfg = es01.normalize(raw)
                 else:
                     self.cfg = F.load_config(path)
             except (ValueError, OSError, fw.FirmwareError) as e:
@@ -1736,6 +1695,8 @@ class App:
             note = {"1.71": "supported, NYXI's newest that we know of",
                     "1.69": "supported. NYXI's 1.71 is newer (its updater can be opened here too)"}.get(
                 ver, "a build with your own version number, or a version not tested with this app")
+        elif model == fw.MODEL_ES01:
+            note = "supported" if ver == "1.17" else "a build with your own version number, or a version not tested with this app"
         elif ver == "1.00":
             note = "NYXI's original firmware: the app converts it, no download needed"
         else:
@@ -1763,12 +1724,22 @@ class App:
             self.logbox.config(state="disabled")
         self.root.after(100, self._drain)
 
+    @staticmethod
+    def without_home(text, home=None):
+        """The log without the user's name: their folder is written as ~."""
+        home = (home or os.path.expanduser("~")).rstrip("/\\")
+        if len(home) < 4:
+            return text
+        for h in {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}:
+            text = re.sub(re.escape(h) + r"(?![\w.-])", "~", text, flags=re.I if os.name == "nt" or "\\" in home else 0)
+        return text
+
     def save_log(self):
         path = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text", "*.txt")])
         if path:
             try:
                 with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(self.logbox.get("1.0", "end"))
+                    fh.write(self.without_home(self.logbox.get("1.0", "end")))
             except OSError as e:
                 messagebox.showerror("Save log", f"Could not save the log:\n{e}")
 
@@ -1795,6 +1766,9 @@ class App:
             finally:
                 self.busy = False
                 self.ui(lambda: self.status_var.set("Ready"))
+                if getattr(self, "flash_next", False):      # "Build and flash"
+                    self.flash_next = False
+                    self.ui(self.flash)
         threading.Thread(target=go, daemon=True).start()
 
     # ------------------------------------------------------------ firmware actions
@@ -1826,8 +1800,8 @@ class App:
             pkg, kind = fw.load(raw), "updater"
         code = fw.code_of(pkg)
         self.log(f"Opened {name}: {fw.MODELS.get(pkg.model_id, pkg.model_id.hex())}, version {fw.vstr(pkg.version)}")
-        if lite.is_lite(pkg):
-            self._load_lite(path, name, pkg, code, kind)
+        if lite.is_lite(pkg) or es01.is_es01(pkg):
+            self._load_other(path, name, pkg, code, kind)
             return
         found, notes = F.read_settings(code, self.cfg.get("color_order", "rgb"))
         tried = None
@@ -1875,9 +1849,12 @@ class App:
         self.ui(lambda: (self._set_label(label),
                          self.build_state.set("Ready to build"), self._select_loaded()))
 
-    def _load_lite(self, path, name, pkg, code, kind):
+    def _load_other(self, path, name, pkg, code, kind):
+        """Warrior Lite or ES01 firmware."""
         from . import startup
-        stock, undone = lite.to_stock(code) if fw.identify(code) is None else (code, False)
+        es = es01.is_es01(pkg)
+        mod, fam = (es01, "es01") if es else (lite, "lite")
+        stock, undone = mod.to_stock(code) if fw.identify(code) is None else (code, False)
         build = fw.identify(stock)
         tried = None
         if build is None:
@@ -1887,28 +1864,34 @@ class App:
             build = f"untested version {fw.vstr(pkg.version)}"
         else:
             self.log(f"[ OK ] {'built by this tool; its changes were undone, giving' if undone else 'recognised'} {build}")
-        self._switch_family("lite")
+        self._switch_family(fam)
         self.source, self.code, self.built, self.built_path = pkg, stock, None, None
         self.trial = tried
         if undone:
-            self.lite_cfg = lite.read_settings(code)
+            cfg = mod.read_settings(code)
             _, _, _, boot = fw.regions(pkg.data)
-            self.lite_cfg["turbo_recovery"] = startup.lite_recovery(pkg.data[boot + 0x400:boot + 0x1000])
-            if fw.vstr(pkg.version) not in ("1.69", "1.71"):       # builds up to 2.3.0 kept NYXI's number
-                self.lite_cfg["version"] = fw.vstr(pkg.version)
-            self.log(f"[ OK ] settings read from this firmware; build version {self.lite_cfg['version']}")
-            if self.lite_cfg["stick_shape"] == "stock":
-                self.log("[info] round sticks are off in it: see Sticks and buttons > Shape")
+            own = pkg.data[boot + 0x400:boot + 0x1000]
+            cfg["turbo_recovery"] = startup.es01_recovery(own) if es else startup.lite_recovery(own)
+            if fw.vstr(pkg.version) not in ("1.17", "1.69", "1.71"):       # builds up to 2.3.0 kept NYXI's number
+                cfg["version"] = fw.vstr(pkg.version)
+            self.log(f"[ OK ] settings read from this firmware; build version {cfg['version']}")
+            if cfg["stick_shape"] == "stock":
+                self.log("[info] round sticks are off in it: see Shape on the sticks page")
+            if es:
+                self.es_cfg = cfg
+            else:
+                self.lite_cfg = cfg
         self._remember(last_source=os.path.abspath(path))
         label = f"{name}\n{build}" + (" (from your backup)" if kind == "backup" else "")
-        self.ui(lambda: (self._load_lite_ui(), self._set_label(label),
+        self.ui(lambda: (self._load_es_ui() if es else self._load_lite_ui(), self._set_label(label),
                          self.build_state.set("Ready to build"), self._select_loaded()))
 
     def _try_untested(self, path, pkg, code, kind):
         """A version this tool doesn't know. Returns what can be done with it ({"code", "missing", ...}), or None
         after explaining why it isn't used."""
-        is_lite, ver = lite.is_lite(pkg), fw.vstr(pkg.version)
-        updater = "NYXI's Warrior 1.71 updater (.exe)" if is_lite else "the ECHTPower 1.05 updater (.exe)"
+        is_es, is_lite, ver = es01.is_es01(pkg), lite.is_lite(pkg), fw.vstr(pkg.version)
+        updater = ("a backup of firmware 1.17" if is_es else "NYXI's Warrior 1.71 updater (.exe)" if is_lite else
+                   "the ECHTPower 1.05 updater (.exe)")
         self.untested_path, why, res = path, None, None
         if kind == "backup":
             self.log(f"[ OK ] this backup is good: keep it, it can restore the controller to {ver}.")
@@ -1919,10 +1902,11 @@ class App:
         elif not self._app_state().get("allow_untested"):
             why = (f"version {ver} is untested. Turn on \"Allow patching untested versions\" on the Get started page, "
                    f"or open {updater}")
-        elif is_lite:
-            b = lite.find_build(code)
+        elif is_lite or is_es:
+            mod = es01 if is_es else lite
+            b = mod.find_build(code)
             res = {"code": code, "missing": list(b.missing), "build": b}
-            if len(b.missing) == len(lite.NEEDS):
+            if len(b.missing) == len(mod.NEEDS):
                 why, res = f"none of the places to change were found in version {ver}. Open {updater}", None
         else:
             x = trial.examine(code)
@@ -1933,26 +1917,26 @@ class App:
                 self.log(f"   {x[2]:.1%} of version {ver} is the same as ECHTPower 1.05 once converted")
         if why:
             self.log(f"[FAIL] not opened for building: {why}.")
-            self._switch_family("lite" if is_lite else "chaos")
+            self._switch_family("lite" if is_lite else "es01" if is_es else "chaos")
             self.source = self.code = self.built = self.built_path = self.trial = None
             self.ui(lambda: (self._set_label(f"version {ver}: backup OK, not\nopened for building (see log)" if kind == "backup"
                                              else "firmware not supported (see log)"), self._select_loaded()))
             return None
-        names = lite.OPTION_NAMES if is_lite else {k: v[0] for k, v in trial.OPTIONS.items()}
+        names = es01.OPTION_NAMES if is_es else lite.OPTION_NAMES if is_lite else {k: v[0] for k, v in trial.OPTIONS.items()}
         self.log(f"[WARN] version {ver} is untested. What the search found:")
         for o, n in names.items():
             self.log(f"   [{'FAIL' if o in res['missing'] else ' OK '}] {n}")
         res.update(sha=hashlib.sha256(code).hexdigest(), version=ver)
         return res
 
-    def build(self):
+    def build(self, then_flash=False):
         if not self.source:
             messagebox.showinfo("Build", "Open your backup (or the official updater) first: left panel, "
                                 "\"Open firmware…\". The Backup and recovery page makes a backup.")
             return
         try:
-            is_lite = self.is_lite()
-            cfg = json.loads(json.dumps(self._read_lite_ui() if is_lite else self._read_ui()))
+            mod = {"lite": lite, "es01": es01}.get(self.family)
+            cfg = json.loads(json.dumps(self._read_family()))
         except fw.FirmwareError as e:
             messagebox.showerror("Build", str(e))
             return
@@ -1966,14 +1950,14 @@ class App:
             if first:                               # untested version: prove the way back before anything else
                 code, changes, version, model = fw.code_of(self.source), [], self.source.version, self.source.model_id
                 cfg["turbo_recovery"] = True
-                self.log("Untested version, first build: only recovery mode (hold Turbo, the gear button on the Warrior "
-                         "Lite, while plugging in). Your options come in the next build.")
-            elif is_lite:
+                self.log("Untested version, first build: only recovery mode (hold " + self._recovery_key() + " "
+                         "while plugging in). Your options come in the next build.")
+            elif mod:
                 if t:
-                    cfg = lite.without(cfg, t["missing"])
+                    cfg = mod.without(cfg, t["missing"])
                     cfg["turbo_recovery"] = True
-                code, changes = lite.apply(self.code, cfg, self.log, t and t["build"])
-                version, model = lite.version_number(cfg), fw.MODEL_LITE
+                code, changes = mod.apply(self.code, cfg, self.log, t and t["build"])
+                version, model = mod.version_number(cfg), self.source.model_id
             else:
                 if t:
                     cfg = trial.without(cfg, t["missing"])
@@ -1987,8 +1971,8 @@ class App:
             from . import startup
             if startup.make_slot(bytes(0x3C0), startup.layout(model)[3])[0x400:] == bytes(
                     pkg.data[boot + 0x400:boot + 0x1000]):
-                self.log("   startup slot: this project's startup routine (hold Turbo while plugging in = "
-                         "recovery mode; on the Warrior Lite that is the gear button)")
+                self.log(f"   startup slot: this project's startup routine (hold {self._recovery_key()} while plugging in = "
+                         "recovery mode)")
             bad = 0
             for ok, msg in fw.verify(pkg):
                 self.log(f"   [{' OK ' if ok else 'FAIL'}] {msg}")
@@ -2026,11 +2010,15 @@ class App:
             self.ui(lambda: (self.build_state.set(msg), self.save_btn.config(state="normal"),
                              self.flash_btn.config(state="normal"),
                              self.confirm_btn and self.confirm_btn.config(state="normal")))
+            if then_flash:
+                self.flash_next = True
         self.work("Building firmware", go)
 
     def _built_name(self):
         if lite.is_lite(self.built):
             return f"WarriorLite_custom_v{fw.vstr(self.built.version).replace('.', '')}"
+        if es01.is_es01(self.built):
+            return f"ES01_custom_v{fw.vstr(self.built.version).replace('.', '')}"
         t = "Chaos" if self.built.model_id == fw.MODEL_CHAOS else "ECHTPower"
         return f"SP5248LED_{t}_custom_v{fw.vstr(self.built.version).replace('.', '')}"
 
@@ -2098,7 +2086,7 @@ class App:
     def _changed_since_build(self):
         """Were settings changed after the last build? They are not in it then."""
         try:
-            now = json.loads(json.dumps(self._read_lite_ui() if self.is_lite() else self._read_ui()))
+            now = json.loads(json.dumps(self._read_family()))
         except fw.FirmwareError:
             return True
         return not self.build_info["first"] and now != self.build_info["ui"]
@@ -2220,8 +2208,27 @@ class App:
         path = filedialog.askopenfilename(filetypes=[("Backup", "*.bin")])
         if path and messagebox.askyesno("Restore", f"Rewrite the controller's flash from\n{path}?\n\n"
                                         "Only the parts that differ are rewritten, then checked."):
-            self.work("Recovery: restoring backup", lambda: self._finish(
-                runner.run("recovery", ["restore", path], self.log, stdin_text="restore\n"), "Restore"))
+            self._restore(path)
+
+    def _restore(self, path, extra=()):
+        def go():
+            code = runner.run("recovery", ["restore", path, *extra], self.log, stdin_text="restore\n")
+            if code == 3 and not extra:             # bt_flash.OTHER_CONTROLLER: nothing written yet
+                self.log("[WARN] stopped before writing: this backup is not from this controller")
+                self.ui(lambda: self._restore_other(path))
+                return
+            self._finish(code, "Restore")
+        self.work("Recovery: restoring backup", go)
+
+    def _restore_other(self, path):
+        if self.busy:                               # the first try is still closing
+            self.root.after(100, lambda: self._restore_other(path))
+            return
+        if messagebox.askyesno("Restore", "This backup is from another controller. Nothing was written.\n\n"
+                               "A backup from another model does not work, and one from another controller of the same "
+                               "model gives both the same Bluetooth address. Choose Yes only if this is the right backup "
+                               "and the wrong one was restored before.\n\nWrite it anyway?", default="no", icon="warning"):
+            self._restore(path, ("--from-another-controller",))
 
 
 def main():

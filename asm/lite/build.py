@@ -23,20 +23,20 @@ def local(b, off, typ, d):
     b[off:off + n] = w.to_bytes(n, "little")
 
 
-def build():
+def build(folder=HERE, sources=("lite.c", "ps4.c")):
     """({section: (align, bytes, [(offset, kind, symbol, addend)])}, {symbol: (section, offset)})"""
     run = lambda *a: subprocess.run(a, check=True, capture_output=True, text=True).stdout
     out, syms = {}, {}
     with tempfile.TemporaryDirectory() as d:
         objs = []
-        for src in ("lite.c", "ps4.c"):
+        for src in sources:
             o = os.path.join(d, src + ".o")
             run("clang", "--target=riscv32", "-march=rv32imc", "-mabi=ilp32", "-Oz", "-ffreestanding", "-fno-builtin",
                 "-mno-relax", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-mno-outline", "-c",
-                os.path.join(HERE, src), "-o", o)
+                os.path.join(folder, src), "-o", o)
             objs.append(o)
         o = os.path.join(d, "stubs.o")
-        run("riscv64-unknown-elf-as", "-march=rv32imc", "-mabi=ilp32", "-mno-relax", os.path.join(HERE, "stubs.S"), "-o", o)
+        run("riscv64-unknown-elf-as", "-march=rv32imc", "-mabi=ilp32", "-mno-relax", os.path.join(folder, "stubs.S"), "-o", o)
         objs.append(o)
         for o in objs:
             names, here = {}, {}

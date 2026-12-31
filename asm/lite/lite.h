@@ -9,6 +9,8 @@
 
 #define MODE      0x115F2u      /* 1 Generic, 2 Xbox, 6 Switch, 7 phone touch */
 #define VARIANT   0x11572u      /* Xbox mode: 1 = second profile; with PS4 on, Generic mode: 1 = PS4 */
+#define LATCH     0x115F3u      /* ours, unused byte: slot + 1 of a mode button seen while Home is down */
+#define LINK      0x1176Bu      /* 1 reconnecting, 2 pairing, 3 connected */
 #define CAPTURE   (R8(0x115F6u) & 0x20)
 #define ADDR2     0x10C91u      /* byte 2 of the base Bluetooth address */
 
@@ -60,7 +62,7 @@ struct cfg2 {
 extern const struct cfg2 CFG2;
 extern const char NAMES[3][32];                         /* Generic, Xbox, fourth mode; empty = stock */
 extern const char NAME_SW[32];                          /* Switch */
-enum { F_CAPTURE = 1, F_HOME = 2, F_PS4 = 4, F_BAR = 8, F_ROUND = 16, F_GATE = 32 };
+enum { F_CAPTURE = 1, F_HOME = 2, F_PS4 = 4, F_BAR = 8, F_ROUND = 16, F_GATE = 32, F_LOWBAT = 64 };
 int slot_now(void);
 #define PS4 (CFG2.flags & F_PS4)
 

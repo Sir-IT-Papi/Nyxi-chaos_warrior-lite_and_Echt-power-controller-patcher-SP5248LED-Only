@@ -15,13 +15,16 @@ DOWN_TAG = bytes([0xC4, 0xCF, 0xD7, 0xCE])
 MODEL_ECH = bytes.fromhex("a1ca51da724cb6103658c05d7d4e1999")     # ECHTPower Wireless Pro
 MODEL_CHAOS = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2070")   # NYXI Chaos
 MODEL_LITE = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2051")    # NYXI Warrior Lite (SP04-LV)
-MODELS = {MODEL_CHAOS: "NYXI Chaos", MODEL_ECH: "ECHTPower Wireless Pro", MODEL_LITE: "NYXI Warrior Lite"}
+MODEL_ES01 = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2205")    # ECHTPower ES01
+MODELS = {MODEL_CHAOS: "NYXI Chaos", MODEL_ECH: "ECHTPower Wireless Pro", MODEL_LITE: "NYXI Warrior Lite",
+          MODEL_ES01: "ECHTPower ES01"}
 
 # Builds this tool knows how to patch, identified by the SHA-256 of the decrypted code
 KNOWN_BUILDS = {
     "2038f5c49fd36b75c0e30e98df59636d520a61778ae45780c17473f142061d6f": "ECHTPower 1.05",
     "9aa0ba0aed4cef14bfcb151c8250792e41582203001c2561c08f6ed3fcccaf72": "Warrior Lite 1.71",
     "2fbf8a5bfdb07344217bf204b7687689a217dee81db223bef0ead73f4c4183b9": "Warrior Lite 1.69",
+    "c0d17426845069cb314ff9909d81cbc687b38ba4b9796b6b23c82cce0802d258": "ES01 1.17",
 }
 
 
@@ -283,7 +286,7 @@ def check_backup(flash):
             at = startup.layout(model)[2]
             mac = s[at:at + 6]
             raw = startup.make_slot(startup.slot_data(entries, model, ver, mac),
-                                    startup.STARTUP_PLAIN if model == MODEL_LITE else None)
+                                    startup.STARTUP_PLAIN if model in (MODEL_LITE, MODEL_ES01) else None)
             res.append((True, f"firmware at {bank:#x}, every block checks out (startup slot {slot:#06x} "
                               "generated from it)"))
         else:
@@ -296,10 +299,10 @@ def check_backup(flash):
 
 
 def _header(model_id, version, regions_len):
-    lite = model_id == MODEL_LITE
-    if lite:
+    lite, like_lite = model_id == MODEL_LITE, model_id in (MODEL_LITE, MODEL_ES01)
+    if like_lite:
         from . import startup
-    recs = [(0xCFC6CEC9, b"EPIC" + struct.pack("<I3I", 1, *(startup.LITE_EPIC if lite else EPIC_WORDS)) + model_id
+    recs = [(0xCFC6CEC9, b"EPIC" + struct.pack("<I3I", 1, *(startup.LITE_EPIC if like_lite else EPIC_WORDS)) + model_id
              + struct.pack("<I4H", version, 0, 0, 0, 0)),
             (0x00D6C5C4, struct.pack("<3I", 0x10, 0x01000101, 0x5000)),
             (0x00D9C5CB, struct.pack("<2I", 0x01000000, 0x092EE3EA)),
@@ -315,7 +318,7 @@ def _header(model_id, version, regions_len):
     for tag, data in recs:
         struct.pack_into("<II", h, o, tag, len(data)); h[o + 8:o + 8 + len(data)] = data
         o += 8 + len(data)
-    keep = startup.LITE_HDR100 if lite else HDR_KEEP_MAC
+    keep = startup.LITE_HDR100 if like_lite else HDR_KEEP_MAC
     h[0x100:0x100 + len(keep)] = keep
     return h
 
@@ -399,7 +402,10 @@ def verify(pkg):
         chk(True, f"all {len(code) // BLOCK} code blocks decrypt with valid checksums")
         res_plain = decrypt_region(p, xres, 0)
         hs, ds = _region(p, xres)
-        pad = copy - (xres + hs + ds)        # filler up to a 4 KB boundary counts as zeros in the checksum
+        # Some versions count zeros up to the next 4 KB of flash in the checksum. Vendor packages carry them as
+        # filler; a package made from a backup does not. The regions start at a 4 KB boundary in flash.
+        end = xres + hs + ds
+        pads = {copy - end, (0x200 - end) % 0x1000}
         chk(True, f"all {len(res_plain) // BLOCK} resource blocks decrypt with valid checksums")
     except FirmwareError as e:
         chk(False, str(e))
@@ -410,7 +416,7 @@ def verify(pkg):
     rt = lfsr(p[boot + 0x40:boot + 0x80], MAGIC_XAPP ^ (0x10001 * rtc))
     chk(crc16(rt) == rtc, "region table")
     chk(struct.unpack_from("<H", rt, 0x0C)[0] == crc16(code), "region table: code checksum")
-    chk(struct.unpack_from("<H", rt, 0x1C)[0] == crc16(res_plain + bytes(pad)), "region table: resources checksum")
+    chk(struct.unpack_from("<H", rt, 0x1C)[0] in {crc16(res_plain + bytes(n)) for n in pads}, "region table: resources checksum")
     want = (crc16(p[boot:boot + 0x200]), crc16(p[boot + 0x200:boot + 0x400]),
             crc16(p[0x200:copy]), crc16(p[boot:boot + 0x1000]))
     chk(struct.unpack_from("<4H", p, e + 0x28) == want, "package header checksums")

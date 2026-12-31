@@ -185,8 +185,8 @@ def verify_package(pkg):
         res += blk
     chk(good, f"all {nb} resource blocks decrypt with valid CRCs")
 
-    # The header copy follows the resources, on the Warrior Lite after filler up to a 4 KB boundary
-    # (zeros in the resources checksum); the header's DATA record says where.
+    # The header copy follows the resources, on the Warrior Lite and ES01 after filler (zeros in the
+    # resources checksum); the header's DATA record says where.
     data = header_records(p).get(TAG(b"DATA"))
     if data is None:
         chk(False, "DATA record in the package header")
@@ -196,14 +196,15 @@ def verify_package(pkg):
     if not (end <= off < end + 0x1000 and hb == off + 0x200 and hb + 0x1000 == len(p)):
         chk(False, "package layout")
         return bad
-    res += bytes(off - end)
+    # filler the resources checksum counts: up to the header copy, or (ES01) up to the 4 KB boundary
+    pads = {off - end, (0x200 - end) % 0x1000}
     hdr = lfsr(p[hb:hb+0x40], MAGIC_LVMG)
     chk(crc16(hdr[:62]) == struct.unpack_from("<H", hdr, 62)[0] and hdr[0] == 0x5A and sum(hdr[:4]) & 0xFF == 0,
         "flash boot header")
     rtc = struct.unpack_from("<H", p, hb + 0x80)[0]
     rt = lfsr(p[hb+0x40:hb+0x80], MAGIC_XAPP ^ (0x10001 * rtc))
     chk(crc16(rt) == rtc, "region table")
-    chk(struct.unpack_from("<H", rt, 0x1C)[0] == crc16(bytes(res)), "region table: resources CRC matches")
+    chk(struct.unpack_from("<H", rt, 0x1C)[0] in {crc16(bytes(res) + bytes(n)) for n in pads}, "region table: resources CRC matches")
 
     # package header checksums (header + its copy)
     want = (crc16(p[hb:hb+0x200]), crc16(p[hb+0x200:hb+0x400]), crc16(p[0x200:off]), crc16(p[hb:]))
@@ -569,8 +570,7 @@ def watch_reboot(pkg, before, node, wait=None):
             print("   [FAIL] the controller restarted into the chip's recovery loader ('Generic Bootloader').")
             print("          The new firmware did not start. The controller is NOT damaged: the recovery")
             print("          loader is built into the chip and can always reflash it.")
-            print("          Recover with:  sudo python3 bt-flash.py restore chaos_full_backup_working_v106.bin")
-            print("          or flash an older package once it starts again.")
+            print("          In the app: open Backup and recovery, and use Repair.")
             report("recovery"); sys.exit(3)
         devs = [] if node_exists(node) else find_devices()   # ignore the old session until it is gone
         if devs:                                   # back in update mode (L3 still held): read the version

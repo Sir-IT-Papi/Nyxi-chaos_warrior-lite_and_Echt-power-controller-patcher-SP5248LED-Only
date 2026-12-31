@@ -105,6 +105,11 @@ EPIC_WORDS = (0xD6A1BC01, 0x8768F5AA, 0xC297C1BA)   # word 3 must match what the
 FILLER = 0x1000
 
 
+def hidden(mac):
+    """A Bluetooth address for the log, which people post when they ask for help: only the last two bytes."""
+    return "xx:xx:xx:xx:" + bytes(mac[4:6]).hex(":").upper()
+
+
 def make_slot(code, data=None):
     """4 KB startup slot the ROM accepts: header, optional data area (0x40-0x3FF), code from 0x400."""
     n = (len(code) + 0x1FF) // 0x200 * 0x200
@@ -249,9 +254,15 @@ CHAOS_FAMILY = {"stub": STUB, "startup": STARTUP, "sha": STARTUP_SHA, "mac": MAC
 LITE_FAMILY = {"stub": STUB_PLAIN, "startup": STARTUP_PLAIN, "sha": STARTUP_PLAIN_SHA, "mac": LITE_MAC_AT,
                "t82": LITE_T_82, "info": LITE_T_INFO, "hdr100": LITE_HDR100, "epic": LITE_EPIC}
 
+# ECHTPower ES01: startup area like the Lite's; its settings block is known for firmware 1.17 only
+MODEL_ES01 = bytes.fromhex("a1ca51da724cb6103658c05d7d4e2205")
+MODELS[MODEL_ES01] = "ECHTPower ES01"
+STUB_USB = bytes.fromhex("8322c00637031800b3f2620063880200b7120800938222ca6780020067800000")   # USB present: recovery
+ES01_FAMILY = dict(LITE_FAMILY, stub=STUB_USB)
+
 
 def family(model):
-    return LITE_FAMILY if bytes(model) == MODEL_LITE else CHAOS_FAMILY
+    return {MODEL_LITE: LITE_FAMILY, MODEL_ES01: ES01_FAMILY}.get(bytes(model), CHAOS_FAMILY)
 
 
 def slot_mac(slot):
@@ -412,8 +423,11 @@ def enter(assume_yes, complete=False):
     name = MODELS.get(model)
     log(f"Controller in update mode on {node}: model ID {model.hex()} ({name or 'unknown'}), firmware {GU.vstr(ver)}")
     if not name:
-        sys.exit("Unknown model ID; this script supports the NYXI Chaos, ECHTPower Wireless Pro and\n"
-                 "NYXI Warrior Lite.")
+        sys.exit("Unknown model ID; this script supports the NYXI Chaos, ECHTPower Wireless Pro,\n"
+                 "NYXI Warrior Lite and ECHTPower ES01.")
+    if model == MODEL_ES01 and ver < 117:
+        sys.exit(f"This ES01 has firmware {GU.vstr(ver)}. Only 1.17 (and builds made from it by this app) can be backed up,\n"
+                 "because the startup area of other versions is not known. Nothing was sent.")
     if complete:
         pkg = complete_trigger(model, ver)
         slot = pkg[-0x1000:]
@@ -425,8 +439,8 @@ def enter(assume_yes, complete=False):
                    crcs == (crc16(slot[:0x200]), crc16(slot[0x200:0x400]), crc16(pkg[0x200:0x200 + FILLER]), crc16(slot))),
                   ("header self-checksum", crc16(h[:0xFE]) == struct.unpack_from("<H", h, 0xFE)[0])]
     else:
-        if model == MODEL_LITE:
-            sys.exit("Use 'enter --complete' with the Warrior Lite. Nothing was sent.")
+        if model in (MODEL_LITE, MODEL_ES01):
+            sys.exit("Use 'enter --complete' with this controller. Nothing was sent.")
         pkg = trigger_package(model)
         slot = pkg[-0x1000:]
         checks = [("package is exactly the one tested in emulation", hashlib.sha256(pkg).hexdigest() == EXPECTED[name]),
@@ -539,7 +553,7 @@ def slots_report(log, img):
         code = s[0x400:]
         if s == ours:
             info[o] = "ours"
-        elif rom_accepts(s) and code in (make_slot(STUB)[0x400:], make_slot(STUB_PLAIN)[0x400:]):
+        elif rom_accepts(s) and code in (make_slot(STUB)[0x400:], make_slot(STUB_PLAIN)[0x400:], make_slot(STUB_USB)[0x400:]):
             info[o] = "ours+data"                     # Turbo routine from 'enter --complete'
         elif rom_accepts(s) and code in (make_slot(STARTUP)[0x400:], make_slot(STARTUP_PLAIN)[0x400:]):
             info[o] = "startup"                       # our startup routine running the firmware
@@ -663,8 +677,8 @@ def try_startup(assume_yes):
         log("   at 0x0. That is not the case here, so nothing is written.")
         log.close(); return
     vendor = img[0x1000:0x2000]
-    if vendor[0xC4:0xD4] == MODEL_LITE:
-        log("   Not for the Warrior Lite; nothing was written."); log.close(); return
+    if vendor[0xC4:0xD4] in (MODEL_LITE, MODEL_ES01):
+        log("   Not for this controller; nothing was written."); log.close(); return
     new = make_slot(STARTUP, vendor[0x40:0x400])
     checks = [("chip ROM would accept the new slot", rom_accepts(new)),
               ("firmware table, settings block and Bluetooth address copied unchanged", new[0x40:0x400] == vendor[0x40:0x400]),
@@ -710,7 +724,8 @@ def undo_startup(backup):
 def find_stub_slot(img):
     for o in (0, 0x1000):
         if rom_accepts(img[o:o + 0x1000]) and img[o + 0x400:o + 0x1000] in (make_slot(STUB)[0x400:],
-                                                                             make_slot(STUB_PLAIN)[0x400:]):
+                                                                             make_slot(STUB_PLAIN)[0x400:],
+                                                                             make_slot(STUB_USB)[0x400:]):
             return o
     return None
 
@@ -743,7 +758,7 @@ def rebuild_with(log, dev, img, assume_yes):
     down = img[s + 0xC0:s + 0x100]
     model, ver, mac = down[4:20], struct.unpack_from("<H", down, 0x24)[0], slot_mac(img[s:s + 0x1000])
     log(f"Model ID {model.hex()} ({MODELS.get(model, 'unknown')}), firmware {GU.vstr(ver)}, "
-        f"Bluetooth address {':'.join(f'{b:02X}' for b in mac)}")
+        f"Bluetooth address {hidden(mac)}")
     if model not in MODELS or mac in (bytes(6), b"\xff" * 6):
         log("   Model or Bluetooth address missing in the Turbo routine slot; nothing was written.")
         return False
@@ -767,7 +782,7 @@ def rebuild_with(log, dev, img, assume_yes):
         return False
     if write_slot(log, dev, t, new):
         log("   Unplug, then turn the controller on normally."
-            + ("" if model == MODEL_LITE else " Turbo while plugging in = recovery mode."))
+            + ("" if model in (MODEL_LITE, MODEL_ES01) else " Turbo while plugging in = recovery mode."))
         return True
     return False
 
@@ -838,8 +853,8 @@ def repair(backup, assume_yes, everything=False):
     live = BT.read_stable(dev, 0, size)
     a, b = own_mac(live), own_mac(target)
     if a and b and a != b:
-        log(f"   [FAIL] the backup is from another controller (Bluetooth address {b.hex(':')}, this one "
-            f"{a.hex(':')}); nothing was written.")
+        log(f"   [FAIL] the backup is from another controller (Bluetooth address {hidden(b)}, this one "
+            f"{hidden(a)}); nothing was written.")
         log.close(); sys.exit(1)
     stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
     before = os.path.join(os.path.dirname(log.path), f"flash-before-repair-{stamp}.bin")

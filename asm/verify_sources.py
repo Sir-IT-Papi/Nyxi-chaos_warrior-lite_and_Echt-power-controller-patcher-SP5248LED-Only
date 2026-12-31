@@ -67,7 +67,8 @@ sys.path.insert(0, os.path.join(HERE, "ds4"))
 import pack                                                       # noqa: E402
 checks.append(("ds4/pack.py regions = features.DS4_HOLES", repr(pack.REGIONS).encode(), repr(F.DS4_HOLES).encode()))
 checks += [("recovery_startup.c -DNO_BUTTON", c_startup("-DNO_BUTTON"), startup.STARTUP_PLAIN),
-           ("recovery_startup.c -DLITE (Warrior Lite)", c_startup("-DLITE"), startup.STARTUP_LITE)]
+           ("recovery_startup.c -DLITE (Warrior Lite)", c_startup("-DLITE"), startup.STARTUP_LITE),
+           ("recovery_startup.c -DES01 (ECHTPower ES01)", c_startup("-DES01"), startup.STARTUP_ES01)]
 sys.path.insert(0, os.path.join(HERE, "lite"))
 import build as lite_build                                        # noqa: E402
 from nyxitool import lite_code                                    # noqa: E402
@@ -76,6 +77,12 @@ _flat = lambda d: b"".join(n.encode() + (b if isinstance(b, bytes) else bytes.fr
                            for n, (a, b, r) in sorted(d.items()))
 checks.append(("lite/ (Warrior Lite)", _flat(_secs), _flat(lite_code.SECTIONS)))
 checks.append(("lite/ symbols", repr(sorted(_syms.items())).encode(), repr(sorted(lite_code.SYMBOLS.items())).encode()))
+from importlib import util as _u                                  # noqa: E402
+_s = _u.spec_from_file_location("es01_update", os.path.join(HERE, "es01", "update_app.py"))
+_m = _u.module_from_spec(_s)
+_s.loader.exec_module(_m)
+checks.append(("es01/ (ECHTPower ES01 lights)", _m.text()[0].encode(),
+               open(os.path.join(HERE, "..", "nyxitool", "es01_code.py"), "rb").read()))
 bad = 0
 for name, built, used in checks:
     same = built == used

@@ -22,6 +22,9 @@
     .equ W_REPLY, 56
     .equ W_DEVID, 60
     .equ W_RECORD, 64
+    .equ W_LATCHED, 68
+    .equ W_RELEASE, 72
+    .equ W_SKIP, 76
     .macro leave table, off
     la   t1, \table
     lw   t1, \off(t1)
@@ -103,6 +106,40 @@ home_hook:
     leave VEC2, W_HOME_SWITCH
 1:  leave VEC2, W_HOME_STOCK
 2:  leave VEC2, W_HOME_ZERO
+# Power key, Home is down: "sh a5, 1344(a3)" (how long, in 5 ms). a4 is still needed there.
+    sect latch_hook
+latch_hook:
+    sh   a5, 1344(a3)
+    addi sp, sp, -16
+    sw   a4, 4(sp)
+    mv   a0, a5
+    call latch
+    lw   a4, 4(sp)
+    addi sp, sp, 16
+    leave VEC2, W_LATCHED
+# Power key up: "bne a0, a1, skip" (a0 = state, a1 = 2: Home switched the controller on). Also for state 4 while it is
+# only reconnecting, if Home was down (count at 0x11540).
+    sect release_hook
+release_hook:
+    beq  a0, a1, 1f
+    lhu  t0, 0x540(a3)
+    beqz t0, 2f
+    li   t0, 4
+    bne  a0, t0, 2f
+    lbu  t0, 0x76B(a3)
+    addi t0, t0, -1
+    bnez t0, 2f
+    call home_pick
+    lui  a5, 0x11
+    mv   a2, a5
+    mv   a3, a5
+    beqz a0, 2f
+    mv   s0, a5
+    mv   s1, a5
+    mv   s2, a5
+    leave VEC2, W_HOME_SWITCH
+1:  leave VEC2, W_RELEASE
+2:  leave VEC2, W_SKIP
 # Bluetooth name: in place of the first two instructions of the stock function
     sect name_hook
 name_hook:

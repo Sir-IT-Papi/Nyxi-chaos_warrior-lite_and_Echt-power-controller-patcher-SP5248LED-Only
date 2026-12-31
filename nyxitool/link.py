@@ -1,7 +1,8 @@
 """A small linker: puts our own functions (lite_code.py) into free space of a firmware image."""
+import random
 
+from . import lite_code
 from .fw import FirmwareError
-from .lite_code import SECTIONS, SYMBOLS
 
 BASE = 0x10000000
 
@@ -27,8 +28,9 @@ def free_gaps(code):
     return out
 
 
-def needed(roots):
+def needed(roots, lib=lite_code):
     """Sections that these symbols need, directly or through others."""
+    SECTIONS, SYMBOLS = lib.SECTIONS, lib.SYMBOLS
     todo, got = [SYMBOLS[r][0] for r in roots], []
     while todo:
         s = todo.pop()
@@ -47,11 +49,25 @@ def _signed(v, bits):
     return v - (1 << bits) if v >> (bits - 1) & 1 else v
 
 
-def link(roots, gaps, tables, data=()):
+def _place(items, space):
+    at = {}
+    for size, align, name in items:
+        fit = [((p[1] - ((p[0] + align - 1) & -align)) - size, i) for i, p in enumerate(space)]
+        fit = [f for f in fit if f[0] >= 0]
+        if not fit:
+            return None
+        p = space[min(fit)[1]]
+        at[name] = (p[0] + align - 1) & -align
+        p[0] = at[name] + size
+    return at
+
+
+def link(roots, gaps, tables, data=(), lib=lite_code):
     """Place what `roots` need into `gaps`. tables: {symbol: fixed address} (left out of the gaps); data: {name: bytes}
     to place as well. Returns ([(address, bytes)], {symbol or data name: address})."""
+    SECTIONS, SYMBOLS = lib.SECTIONS, lib.SYMBOLS
     data = dict(data)
-    items = [(len(SECTIONS[s][1]) // 2, SECTIONS[s][0], s) for s in needed(roots)] + [(len(b), 4, n) for n, b in data.items()]
+    items = [(len(SECTIONS[s][1]) // 2, SECTIONS[s][0], s) for s in needed(roots, lib)] + [(len(b), 4, n) for n, b in data.items()]
     space = []                                          # free pieces: [start, end]
     for a, n in gaps:
         pieces = [[a, a + n]]
@@ -62,15 +78,15 @@ def link(roots, gaps, tables, data=()):
                     pieces += [q for q in ([p[0], t], [t + size + 3 & ~3, p[1]]) if q[1] - q[0] >= 16]
         space += pieces
     space.sort()
-    at = {}
-    for size, align, name in sorted(items, key=lambda x: (-x[0], x[2])):    # largest first, tightest space
-        fit = [((p[1] - ((p[0] + align - 1) & -align)) - size, i) for i, p in enumerate(space)]
-        fit = [f for f in fit if f[0] >= 0]
-        if not fit:
-            raise FirmwareError("these options together need more free space than this firmware version has. Turn one off")
-        p = space[min(fit)[1]]
-        at[name] = (p[0] + align - 1) & -align
-        p[0] = at[name] + size
+    items.sort(key=lambda x: (-x[0], x[2]))
+    rnd = random.Random(1)
+    for attempt in range(400):                          # largest first, tightest space; then slightly shuffled
+        order = items if not attempt else sorted(items, key=lambda x: -x[0] * rnd.uniform(0.6, 1))
+        at = _place(order, [list(p) for p in space])
+        if at is not None:
+            break
+    else:
+        raise FirmwareError("these options together need more free space than this firmware version has. Turn one off")
     where = {n: a for n, (a, _) in tables.items()}
     where.update({s: at[sec] + off for s, (sec, off) in SYMBOLS.items() if sec in at})
     where.update({n: at[n] for n in at})

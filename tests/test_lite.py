@@ -84,11 +84,11 @@ class LiteSettings(unittest.TestCase):
             "generic": lite.light("strobe", speed=5)}})[2:4], "little") / 200, 1 / 3)
 
     def test_added_code_fits_its_gaps(self):
-        """Everything on at once, in the free space of every known version, without overlaps."""
-        roots = [r for v in lite.ROOTS.values() for r in v]
+        """Everything on at once (Home + mode too), in the free space of every known version, without overlaps."""
+        roots = [r for v in lite.ROOTS.values() for r in v] + ["latch_hook", "release_hook"]
         for b in lite.KNOWN.values():
-            pieces, _ = link.link(dict.fromkeys(roots), b.gaps, lite.TABLES, {"a": bytes(107), "b": bytes(356)})
-            space = b.gaps
+            pieces, _ = link.link(dict.fromkeys(roots), b.gaps + b.extra, lite.TABLES, {"a": bytes(107), "b": bytes(356)})
+            space = b.gaps + b.extra
             taken = sorted([(a, a + len(c)) for a, c in pieces] + [(a, a + n) for a, n in lite.TABLES.values()])
             self.assertTrue(all(x[1] <= y[0] for x, y in zip(taken, taken[1:])))
             for a, c in pieces:
@@ -138,7 +138,10 @@ class LiteFirmwareTests:
             self.assertIn(option, b.missing)
             with self.assertRaises(fw.FirmwareError):
                 lite.apply(bytes(c), ALL_ON)
-            new, _ = lite.apply(bytes(c), lite.without(ALL_ON, b.missing))
+            # an unknown version has less proven free space: everything fits there without PS4 mode, and PS4 mode without the rest
+            new, _ = lite.apply(bytes(c), lite.without(ALL_ON, set(b.missing) | {"ps4"}))
+            self.assertTrue(lite.has_our_code(new))
+            new, _ = lite.apply(bytes(c), lite.without(ALL_ON, set(b.missing) | {"lights", "back_buttons"} | ({"ps4"} if "keep_pairings" in b.missing else set())))
             self.assertTrue(lite.has_our_code(new))
         c = bytearray(self.code)                                 # free space is not free
         c[lite.TABLES["VEC"][0] - lite.BASE + 5] = 1

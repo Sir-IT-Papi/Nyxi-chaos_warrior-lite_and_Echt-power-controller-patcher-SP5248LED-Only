@@ -10,6 +10,7 @@ lists the same regions (features.DS4_HOLES) so a rebuild without these features 
 Prints "region ADDRESS HEX" for each region used, "tramp ADDRESS HEX" and "sym NAME ADDRESS".
 Needs clang and riscv64-unknown-elf binutils. Fails if anything does not fit."""
 import os
+import random
 import re
 import subprocess
 import sys
@@ -28,13 +29,16 @@ REGIONS = [                     # (start, size); the first one holds the setting
     (0x1000F6F0, 0x2C), (0x10023D9C, 0x20), (0x10023ED8, 0x20), (0x100245CC, 0x30), (0x1002465C, 0x20),
     (0x1002A660, 0x1C), (0x1003D324, 0x18), (0x10010CD4, 0x124),
     (0x10040310, 0x70), (0x1000CD90, 0x70), (0x10000050, 0x1A8),
+    (0x10009F70, 0x90), (0x10007BBC, 0x44),     # 2.7: end of the third RAM region; behind the trampolines
+    (0x1000F124, 0x1C), (0x1000F1D8, 0x28),     # 2.7: between the ring and mode button code
     (0x10010F4C, 0xB4),         # behind the per-LED preset code and table (features.PERLED_SNAP)
 ]
 CC = ["clang", "--target=riscv32", "-march=rv32imc", "-mabi=ilp32", "-Oz", "-ffreestanding", "-fno-builtin",
       "-nostdlib", "-mrelax", "-fno-jump-tables", "-mcmodel=medany", "-ffunction-sections",
       "-fdata-sections", "-c"]
 SYMS = ["get_hook", "out_hook", "led_hook", "spi_hook", "ds4_report", "swap_hook", "cap_changed", "cap_same", "swap_now",
-        "route", "prof_tick", "back_hook", "start_hook", "round_sticks", "SWITCH_NAME"]
+        "route", "prof_tick", "back_hook", "start_hook", "round_sticks", "SWITCH_NAME",
+        "latch_hook", "release_hook", "home_hook", "home_pick"]
 TRAMP_AT = 0x53F98
 
 
@@ -55,6 +59,25 @@ def sections(obj):
             sys.exit(f"pack: {obj} has writable data {name}; this code must not have any")
         out.append((name, size, max(align, 1)))
     return out
+
+
+def place(items, cfg_size):
+    """(regions filled best fit, None), or (regions so far, what did not fit)."""
+    fill = [{"start": start, "end": start + size, "at": start, "names": []} for start, size in REGIONS]
+    fill[0]["at"] += cfg_size
+    for name, size, align in items:
+        best = None
+        for r in fill:
+            at = (r["at"] + align - 1) & -align
+            left = r["end"] - (at + size)
+            if left >= 0 and (best is None or left < best[0]):
+                best = (left, r, at)
+        if best is None:
+            return fill, f"{name} ({size} bytes)"
+        _, r, at = best
+        r["names"].append(name)
+        r["at"] = at + size
+    return fill, None
 
 
 def main():
@@ -100,25 +123,18 @@ def main():
                 print(f"size {s} {n}", file=sys.stderr)
             print("total", sum(s for _, s, _ in items), "regions", sum(s for _, s in REGIONS) - 16 - 320 - 16 - 0, file=sys.stderr)
 
-        # best fit, largest first; region 0 starts after the settings block
-        fill = []
-        for start, size in REGIONS:
-            fill.append({"start": start, "end": start + size, "at": start, "names": []})
-        cfg_sizes = {n: s for o in objs for n, s, _ in sections(o) if n in (".cfg", ".cfg.fx", ".cfg.back")}
-        fill[0]["at"] += cfg_sizes[".cfg"] + cfg_sizes[".cfg.fx"] + cfg_sizes[".cfg.back"]
-        for name, size, align in sorted(items, key=lambda x: -x[1]):
-            best = None
-            for r in fill:
-                at = (r["at"] + align - 1) & -align
-                left = r["end"] - (at + size)
-                if left >= 0 and (best is None or left < best[0]):
-                    best = (left, r, at)
-            if best is None:
-                free = sum(r["end"] - r["at"] for r in fill)
-                sys.exit(f"pack: {name} ({size} bytes) does not fit; {free} bytes left in pieces")
-            _, r, at = best
-            r["names"].append(name)
-            r["at"] = at + size
+        # best fit, largest first; if that leaves something over, slightly shuffled orders. Region 0 starts after the
+        # settings block
+        cfg_size = sum(s for o in objs for n, s, _ in sections(o) if n in (".cfg", ".cfg.fx", ".cfg.back"))
+        rnd, fill = random.Random(1), None
+        for attempt in range(3000):
+            order = sorted(items, key=lambda x: -x[1] * (rnd.uniform(0.6, 1) if attempt else 1))
+            fill, left_over = place(order, cfg_size)
+            if not left_over:
+                break
+        else:
+            free = sum(r["end"] - r["at"] for r in fill)
+            sys.exit(f"pack: {left_over} does not fit; {free} bytes left in pieces")
 
         script = ["SECTIONS {"]
         for i, r in enumerate(fill):

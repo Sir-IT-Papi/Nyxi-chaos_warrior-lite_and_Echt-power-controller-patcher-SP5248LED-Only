@@ -1,17 +1,27 @@
 # NYXI Chaos Tool
 
-Unofficial tool for the **NYXI Chaos** (SP5248LED), **ECHTPower Wireless Pro** and **NYXI Warrior Lite**
-(SP04-LV) controllers. It builds a customised firmware update from the official updater that you download
+Unofficial tool for the **NYXI Chaos** (SP5248LED), **ECHTPower Wireless Pro**, **ECHTPower ES01** and
+**NYXI Warrior Lite** (SP04-LV) controllers. It builds a customised firmware update from the official updater that you download
 yourself, then flashes it. **No vendor firmware is included in this repository.**
 
-> Status: version 2.5. Every firmware change is tested in an emulator of the chip, and the
-> packages pass every integrity check. Flashing, backup and recovery from Linux have been used on a
-> real Chaos. From 2.0 the same steps also run on Windows (tested against a simulated controller,
-> not yet on a real one). Options under "Features" on the New features / fixes page are still
-> being tried on real controllers. **Warrior Lite: backup, flashing, the main light and the recovery button have worked on a
-> real controller. PS4 mode, round sticks, mode buttons and a name for every mode have also run on a
-> real one. New in 2.5 and only run in the emulator so far: the GameCube gate shape, and on the Chaos and ECHTPower round
-> sticks with dead zone and full tilt, and names for Switch and PS4 mode.**
+> Status: every firmware change is tested in an emulator of the chip, and the packages pass every integrity check.
+> **Used on real controllers:** backup, flashing and recovery on a Chaos (from Linux), most options on a Warrior Lite, and
+> backup, flashing, one device per mode, PS4 mode and "Stay connected on USB" on an ES01. **Only run in the emulator so far**
+> (new in 2.7): Home with a mode button on the Chaos, the Warrior Lite's low-battery warning, and the ES01's back buttons and
+> "rapid-fire off"; also the GameCube gate shape, and the Chaos's round sticks and Switch/PS4 names. The Windows steps are
+> tested against a simulated controller only.
+
+### What is in the files
+
+- **A saved build** (`.exe` if you opened an updater, `.bin` if you opened a backup) holds the vendor's firmware, your chosen
+  settings, any Bluetooth names you typed, and the time of the build. It does not hold the controller's Bluetooth address, its
+  paired devices, or your user, computer or folder names. The tests check this.
+- **A backup** holds everything in the controller, including its Bluetooth address and the keys of paired devices. Keep it, and do
+  not share it. Anyone with the same controller can make their own with this app. Before it restores a backup from another controller, the app stops and asks.
+- **A saved log** shows only the last two bytes of a Bluetooth address, and your own folder as `~`.
+- Builds and backups contain the vendor's firmware, so do not upload them to this project.
+
+The NYXI NP01 is not supported. It exists with two different chips.
 
 ## What you can change
 
@@ -19,6 +29,7 @@ yourself, then flashes it. **No vendor firmware is included in this repository.*
 | --- | --- |
 | Modes | Which mode you get when pairing with the sync button alone (held 3 s), or with sync plus any of A, B, X, Y, L, R, the D-pad or Minus (several buttons can share a mode) |
 | Switch modes without pairing again | Each mode keeps its own paired devices (the mode in use up to 4, the others their last one); sync + Capture + a mode button switches to that mode and reconnects to its last device. See [Switching modes](#switching-modes-without-pairing-again) |
+| Reconnect with Home | With the option above: from off, press Home together with a mode button, in any order: that mode and its last device. This also works while it is already reconnecting. Home alone still goes to the last device. Minus + Home + A or B stays the original motion calibration |
 | D-pad device profiles | Advanced, on top of the option above: up to 6 saved pairings, each a D-pad direction plus a mode, for a controller shared between people or computers. See [D-pad device profiles](#d-pad-device-profiles) |
 | Back buttons | Each of the 4 back buttons: stock (KeyLinker mappings and macros), off, or a fixed button (macros and recording are then off for it) |
 | PS4 controller | On the Modes and names page: every button set to Generic (DInput) starts the controller as a DualShock 4 "Wireless Controller" instead, for PCs, Steam and Android: PlayStation icons, gyro, rumble, battery, and games can colour the ring like a light bar. See [PS4 controller mode](#ps4-controller-mode) |
@@ -34,6 +45,7 @@ yourself, then flashes it. **No vendor firmware is included in this repository.*
 | PS4 light bar and report rate | How the ring shows a game's light bar colour; 200 Hz or 100 Hz reports for Bluetooth links that lag with full-size reports |
 | Idle power-off | Change when a connected but unused controller turns off: 5 (stock), 10, 15, 30, 60 minutes or never |
 | Fix: Xbox-mode rumble | On by default: the stock firmware ignored the standard motor bits of the Xbox rumble report, so rumble from the Linux driver never arrived |
+| Stay connected on USB (off by default; confirmed on an ES01) | In wired Xbox mode the stock firmware restarts USB after about 90 ms if no program reads the controller. On Linux that looks like endless connecting and disconnecting. This stops the restart. The app finds the place by its shape in your firmware and runs that piece of code before and after the change; if the result is not right, the option is refused |
 | Fix: rapid-fire off | Optionally turn off rapid-fire, so Turbo + a button does nothing (Turbo + L3/R3 light controls and Turbo recovery still work) |
 | Switch mode (every build) | Nintendo's button positions (A right, B bottom; the stock firmware swapped them) and full-range stick calibration answered the way PC drivers read it (the stock firmware's made sticks hit full early, about 15 % "stick error" in testers) |
 | Version | The version number KeyLinker shows |
@@ -43,8 +55,8 @@ flash, then press Turbo + L3 until the mixed preset (9th press) appears.
 
 ## Quick start
 
-Select your controller at the top left: each one shows its own tabs (NYXI Chaos and ECHTPower share
-theirs, the Warrior Lite has a different set). Opening a firmware selects its controller for you. The app
+Select your controller at the top left: each one shows its own pages (NYXI Chaos and ECHTPower Pro share
+theirs; the Warrior Lite and the ES01 have their own). Opening a firmware selects its controller for you. The app
 opens on **Get started** and walks through it:
 
 1. **Recovery mode.** Turn the controller off, hold L3 and plug it in (update mode), then
@@ -256,9 +268,10 @@ names, Fixes and shortcuts, Sticks and buttons, Light and power.
 | Option | What it does |
 | --- | --- |
 | Fix Xbox-mode rumble (on) | The same stock bug as on the Chaos: standard rumble commands were ignored |
+| Stay connected on USB (off by default; confirmed on an ES01) | In wired Xbox mode the stock firmware restarts USB after about 90 ms if no program reads the controller. On Linux that looks like endless connecting and disconnecting. This stops the restart. The app finds the place by its shape in your firmware and runs that piece of code before and after the change; if the result is not right, the option is refused |
 | One device per mode (on) | Stock remembers one device in total. Now Generic, Xbox, the second Xbox profile (or PS4) and Switch each keep their own. A mode is saved only once something connects |
 | Mode buttons | Which button + sync pairs each mode (default A, X, Y and B for Switch), or off. Sync alone for 3 s can be Switch (default), another mode or off |
-| Reconnect | From off, hold a mode button, press Home and let it go: the controller reconnects to that mode's device (default). Or sync + Capture + the mode button as in 2.2, both, or off. Home alone still returns to the last device, and holding it 5 s still turns the controller off |
+| Reconnect | From off, press Home together with a mode button, in any order: the controller reconnects to that mode's device (default). This also works while it is already reconnecting to the last device, which any button starts when it wakes the controller. Or sync + Capture + the mode button as in 2.2, both, or off. Home alone still returns to the last device, and holding it 5 s still turns the controller off |
 | Bluetooth names | One per mode, each with its own tick box: "NYXI Warrior Lite (Generic)", "(Xbox)" and "(Xbox 2)", or your own (up to 31 characters). Switch ("Pro Controller") and PS4 ("Wireless Controller") keep the stock name unless ticked, because a real Switch console may look for it (untested). PCs and phones recognised a renamed controller as before. Remove the controller from the device and pair again to see a new name |
 | Build version | The number the controller reports in update mode (default 1.90; NYXI's own are 1.69 and 1.71). KeyLinker may still show NYXI's number |
 | PS4 mode (off by default) | A DualShock 4 in place of the second Xbox profile: PlayStation icons, gyro, analog triggers, rumble, battery level, and games can colour the main light. For PCs, Steam and Android; PlayStation consoles do not accept it. Pair it as a new device |
@@ -270,6 +283,7 @@ names, Fixes and shortcuts, Sticks and buttons, Light and power.
 | Switch buttons by position | Off by default: stock already sends the letter printed on the button |
 | Rapid-fire off | Turbo + a button does nothing |
 | Main light | Per mode: one colour, breathe, colour cycle in steps or fading (2-4 colours), rainbow, strobe, heartbeat or candle, at five speeds and 5, 15, 30 or 50 % brightness (stock: green, blue, magenta, white at 5 %). Pairing and reconnecting still blink, in colour 1 |
+| Low-battery warning (off) | Below about 10 % (3.50 V) the main light pulses red for 1.5 s every 10 s, in every mode, not while plugged in. The stock firmware shows nothing |
 | Idle power-off | 5 (stock), 10, 15, 30, 60 minutes or never |
 | Recovery button (on) | From off, hold the gear button while plugging in to reach recovery mode. Confirmed on a real Lite. In 2.2.1 and 2.3.0, holding a mode button while switching on with sync could start recovery mode by mistake; fixed in 2.4.0 |
 
@@ -280,10 +294,47 @@ The Lite's Turbo button is on another pin than the Chaos's, and the Chaos pin is
 app therefore has separate startup code for it and refuses to mix them (`asm/recovery_startup.c`, `-DLITE`). The
 Lite's first backup writes startup code without a button check; Turbo recovery comes with the first build.
 
+## ECHTPower ES01
+
+Works on firmware **1.17**, from a backup of your own controller; ECHTPower offers no updater to download for it.
+Select **ECHTPower ES01** at the top left.
+
+| Option | What it does |
+| --- | --- |
+| One device per mode (on) | The stock firmware remembers one device in total. With this, Generic, Xbox, Switch and PS4 each keep their own |
+| Reconnect with Home (on) | With the controller off, press Home together with a mode button, in any order: that mode and its last device. This also works while it is already reconnecting to the last device, which any button starts when it wakes the controller (original behaviour). Home alone still goes to the last device used |
+| Mode buttons | Which mode sync + X, Y, A or B, and sync alone (2 seconds), start. A and B need "one device per mode". Choosing a mode that is in use swaps the two. In the stock firmware, holding sync too long after choosing with a button ends in Switch mode; with this it does not |
+| PS4 mode (off) | A DualShock 4 as a fourth mode: PlayStation icons, gyro, rumble, battery, and games can colour the stick lights. For PCs, Steam and Android; PlayStation consoles do not accept it. Pair it as a new device |
+| Bluetooth names | One for each mode, with its own tick box |
+| Round sticks (on) | The stock firmware stretches the circle by a quarter: about 12 % error in a tester. Round brings it to 0 % (Linux adds about 7 % of its own in Xbox and Generic mode) |
+| Fit to each stick (on) | The stock firmware expects a fixed travel; a stick that gets less far on one side never reaches the edge there. This starts from a smaller range, so the real travel of each stick is learned once you turn it round the edge |
+| Dead zone, full tilt | Dead zone 0, 2, 4, 8 % or stock; full tilt at 80, 90, 95 % of the travel or stock |
+| Fix Xbox-mode rumble (on) | The same stock bug as on the Chaos |
+| Stay connected on USB (off) | Stops the USB restart after about 90 ms without a reader |
+| Smoother motion (off) | Motion sensor at 208 Hz instead of 52 Hz |
+| Back buttons | Each of the 2: stock (KeyLinker mappings and macros), off, or a fixed button |
+| Rapid-fire off | Turbo + a button does nothing, and saved rapid-fire buttons are not restored |
+| Stick lights | The stock lights and their buttons stay. The 8 colour steps can have other colours, or your own colour on each of the 6 LEDs with one of 13 effects, at 5 speeds. Extra: a colour for each mode while pairing, and a low-battery pulse |
+| Idle power-off | 5 (stock), 10, 15, 30, 60 minutes or never |
+| Recovery button (on) | From off, hold Turbo (the light button works too) while plugging in to reach recovery mode, after the first build is flashed. |
+
+Not available on the ES01: D-pad device profiles. PS4 mode, one device per mode, back buttons and custom light steps share the
+free space of the firmware: all 8 steps fit with everything on, up to 7 of them as a colour cycle with four colours. The app says
+so if a build does not fit.
+If red shows as green, change **LED colour order** on the Stick lights page.
+
+**Keep the first backup safe, in more than one place.** No official ES01 firmware can be downloaded, so your
+backup is the only copy. It also holds your controller's Bluetooth keys: do not share it.
+
+## Appearance
+
+19 themes (14 dark, one of them with high contrast, and 5 light) under **Appearance**. "?" shows an explanation; the switch
+on the same page shows all of them at once.
+
 ## Get the official updater
 
 Download the ECHTPower Wireless Pro Controller firmware updater (version 1.05) from ECHTPower.
-For the Warrior Lite, download NYXI's own Warrior SP-04 updater (version 1.71).
+For the Warrior Lite, download NYXI's own Warrior SP-04 updater (version 1.71). The ES01 has none: use a backup.
 The tool checks that it is exactly that build, unmodified, before it changes anything.
 
 ## Run it
@@ -308,7 +359,7 @@ On Windows the program asks for administrator rights when it starts: sending the
 update commands needs them, as the official updater does. Started from source without them, the app
 shows a **Restart as administrator** button.
 
-From source: `pip install sv-ttk` (optional), then `python nyxi-tool.py`.
+From source: `python nyxi-tool.py` (Python 3.9 or later with Tk; nothing else to install).
 `bash install-linux.sh` adds it to the app menu on any distribution with Python 3.9+ and Tk; it
 tells you the install command for your package manager (pacman, apt, dnf, zypper, xbps, apk,
 emerge) if something is missing. On image-based systems (Fedora Silverblue, SteamOS and the like)
@@ -316,7 +367,7 @@ use the portable program instead: it needs nothing installed apart from polkit (
 desktops already have. The portable program runs its USB steps with its own Python, so the
 system's Python does not matter.
 
-1. **File > Open firmware source**: pick the official updater .exe.
+1. **Open firmware…** (bottom left): pick the official updater .exe, or a backup.
 2. Check the selected controller at the top left and set the options.
 3. **Build and flash > Build firmware**. The log shows every change and every check.
 4. Put the controller in update mode: turn it off, unplug it, hold L3, plug it in.
@@ -355,7 +406,7 @@ The app notices when a controller is plugged in in recovery mode and points to R
 - On GitHub: see below.
 - Self-tests: `python -m unittest discover -s tests -t .`. Set `NYXI_UPDATER=/path/to/updater.exe`
   (ECHTPower 1.05), `NYXI_WARRIOR_UPDATER=...` (Warrior 1.71), `NYXI_WARRIOR_169=...` (a 1.69 backup or its
-  extracted code) and `NYXI_CHAOS_100=...` (extracted code of NYXI's 1.00) to also run the tests that need firmware.
+  extracted code), `NYXI_ES01=...` (a 1.17 backup) and `NYXI_CHAOS_100=...` (extracted code of NYXI's 1.00) to also run the tests that need firmware.
 
 ### Let GitHub build the Windows and Linux programs
 
@@ -365,7 +416,7 @@ The app notices when a controller is plugged in in recovery mode and points to R
    folder must be included; without it GitHub builds nothing.
 2. Open the **Actions** tab. Each push starts a build. To start one by hand: *build*, *Run workflow*.
 3. When it is green, open it and download `NYXI_Chaos_Tool-windows` under *Artifacts*.
-4. For a public download page, push a tag: `git tag v2.5.0 && git push origin v2.5.0`. GitHub then makes a release
+4. For a public download page, push a tag: `git tag v2.7.0 && git push origin v2.7.0`. GitHub then makes a release
    with both programs.
 
 Never add firmware, updaters or backups to the repository. `.gitignore` leaves out `.exe` and `.bin` files when you

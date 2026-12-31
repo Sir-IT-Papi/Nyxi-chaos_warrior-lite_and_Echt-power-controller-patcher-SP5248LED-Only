@@ -1,10 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_submodules
 
-datas = [('nyxitool/helpers', 'nyxitool/helpers'), ('nyxitool/icon.png', 'nyxitool')]
 hiddenimports = []
-datas += collect_data_files('sv_ttk')
 hiddenimports += collect_submodules('nyxitool')
 
 
@@ -12,7 +9,7 @@ a = Analysis(
     ['nyxi-tool.py'],
     pathex=[],
     binaries=[],
-    datas=datas,
+    datas=[('nyxitool/helpers', 'nyxitool/helpers'), ('nyxitool/icon.png', 'nyxitool')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

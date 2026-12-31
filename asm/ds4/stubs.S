@@ -137,3 +137,55 @@ cap_same:                       # route() (modes.c): 3 = reconnect, else pair as
     sb    t1, -0x31(t0)
 1:  lui   t1, %hi(0x10016462)
     jalr  zero, %lo(0x10016462)(t1)
+
+# Home + a mode button (modes.c, home_pick). Three places in the power-key handler 0x1001638E, which keeps only s0
+# (= 0x11000) and has saved ra; 0x1001643A = "a mode was chosen", 0x100165AC = clear the counters and go on.
+#   0x10016494  sh a5,0x1f4(a3)       Home is down, a5 = how long       -> j latch_hook
+#   0x1001656C  bne a0,a1,0x100165AC  key up; a0 = state, a1 = 2        -> j release_hook
+#   0x100165DA  beqz a4 ; li a4,3     Home let go in state 2, a4 = how long it was down (0: it was not) -> j home_hook
+    .option rvc
+    .section .text.stub_latch_hook, "ax"
+    .balign 4
+    .globl latch_hook
+latch_hook:
+    sh    a5, 0x1f4(a3)
+    mv    a0, a5
+    call  latch
+    lui   t1, %hi(0x10016498)
+    jalr  zero, %lo(0x10016498)(t1)
+
+    .section .text.stub_home_hook, "ax"
+    .balign 4
+    .globl release_hook
+    .globl home_hook
+release_hook:
+    beq   a0, a1, 3f
+    li    t0, 4                 # not started by Home alone, but only reconnecting, and Home was down?
+    bne   a0, t0, 2f
+    lbu   t0, 0x35d(a3)
+    li    t1, 1
+    bne   t0, t1, 2f
+    lhu   a4, 0x1f4(a3)
+    beqz  a4, 2f
+    call  home_pick
+    beqz  a0, 2f
+1:  lui   s0, 0x11
+    lui   t1, %hi(0x1001643A)
+    jalr  zero, %lo(0x1001643A)(t1)
+home_hook:
+    beqz  a4, 2f
+    call  home_pick
+    bnez  a0, 1b
+    lui   a5, 0x11
+    lui   a2, 0x11
+    lui   a3, 0x11
+    li    a4, 3
+    lui   t1, %hi(0x100165DE)
+    jalr  zero, %lo(0x100165DE)(t1)
+2:  lui   a5, 0x11
+    lui   a2, 0x11
+    lui   a3, 0x11
+    lui   t1, %hi(0x100165AC)
+    jalr  zero, %lo(0x100165AC)(t1)
+3:  lui   t1, %hi(0x10016570)
+    jalr  zero, %lo(0x10016570)(t1)

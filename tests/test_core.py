@@ -77,7 +77,7 @@ class WithFirmware(unittest.TestCase):
         pkg = fw.rebuild(self.src, code, model, ver)
         self.assertTrue(all(ok for ok, _ in fw.verify(pkg)))
         self.assertEqual(fw.code_of(pkg), code)
-        self.assertEqual(len(changes), 57)
+        self.assertEqual(len(changes), 61)
         at = lambda a, n: bytes(code[a - F.BASE:a - F.BASE + n])
         for addr, _old, new in (F.SWITCH_LAYOUT, F.SWITCH_FACTORY_CAL):        # stock in every build
             self.assertEqual(at(addr, len(new) // 2), bytes.fromhex(new))
@@ -108,9 +108,10 @@ class WithFirmware(unittest.TestCase):
         spans = sorted(F.DS4_HOLES)
         for (a, n), (b, _) in zip(spans, spans[1:]):
             self.assertLessEqual(a + n, b, "regions overlap")
+        self.assertGreaterEqual(F.MODE_TABLE_MAX, 3 * len(F.BUTTONS) + 3)
         for addr, n in F.DS4_HOLES:                             # clear of every other code the app writes
             for other, m in ((F.METER_CODE[0], 120), (F.IDLE_ADDR, 24), (F.PERLED_CODE_ADDR, F.PERLED_SNAP[0] + len(F.PERLED_SNAP[1]) // 2 - F.PERLED_CODE_ADDR),
-                             (F.RING_CODE_ADDR, len(F.RING_CODE) // 2), (F.MODE_CODE_ADDR, 0x90),
+                             (F.RING_CODE_ADDR, len(F.RING_CODE) // 2), (F.MODE_CODE_ADDR, F.MODE_TABLE_ADDR + F.MODE_TABLE_MAX - F.MODE_CODE_ADDR),
                              (F.DS4_TRAMP[0], len(F.DS4_TRAMP[1]) // 2)):
                 self.assertTrue(addr + n <= other or other + m <= addr, (hex(addr), hex(other)))
 
@@ -366,7 +367,7 @@ class Recovery(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("recovery_mode", path)
         rm = importlib.util.module_from_spec(spec); spec.loader.exec_module(rm)
         for model, name in rm.MODELS.items():
-            if model == rm.MODEL_LITE:              # only the update that finishes; its slot is checked in test_lite
+            if model in (rm.MODEL_LITE, rm.MODEL_ES01):              # only the update that finishes; its slot is checked in test_lite
                 continue
             pkg = rm.trigger_package(model)
             self.assertEqual(hashlib.sha256(pkg).hexdigest(), rm.EXPECTED[name])

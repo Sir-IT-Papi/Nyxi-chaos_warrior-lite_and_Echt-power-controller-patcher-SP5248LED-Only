@@ -120,6 +120,7 @@ void swap_now(void)
 #define PENDX  0x56F7Du         /* ~PEND: RAM is not cleared at power-on */
 #define CFLAGS 0x100110A0u      /* CFG.flags (ds4.c): bit 2 = profiles on */
 #define TAG    0x40
+#define STATE  0x11239u         /* pairing state: 2 Home woke it, 3 reconnect, 4 reconnecting after waking up, 5 pair */
 
 __attribute__((noinline))
 static uint32_t pkey(int i)
@@ -200,7 +201,8 @@ static uint32_t ptag(uint32_t p)
 int route(void)
 {
     uint32_t b = R8(BTNS), d = b & 0x0F, n;
-    int p = -1, r = 5;
+    int p = -1, r = R8(STATE);
+    if (r == 3) goto out;                           /* chosen with Home: reconnect */
     if (R8(CFLAGS) & 4)
         for (int i = 0; i < 4; i++)
             if (d == (0x04080102u >> (8 * i) & 0xFF)) p = i;   /* up, down, left, right */
@@ -213,8 +215,55 @@ int route(void)
             if (rec[7] == ptag(p)) { make_first(rec); CALL(0x10019CAEu); r = 3; }
         }
     }
+out:
     set_pend(r == 5 && p >= 0 ? 0x90 | p : 0);
     return r;
+}
+
+/* ------------------------------------------------------------------ Home + a mode button (2.7)
+ * With the controller off, or on but only reconnecting to its last host (any key wakes it and starts that): Home
+ * pressed together with a mode button goes to that mode and reconnects to its last host. home_hook, latch_hook
+ * and release_hook (stubs.S) call these from the power-key handler. The buttons are those of sync: the table the app
+ * writes for asm/power_on_modes.S. */
+#define MODE_TABLE 0x1000F1B4u  /* (byte, bit, mode) x n, bit 0 = end */
+#define LATCH      0x56F7Eu     /* mode of a button seen while Home is down */
+
+__attribute__((noinline))
+static uint32_t held_mode(void)
+{
+    for (const volatile uint8_t *t = (const volatile uint8_t *)MODE_TABLE; t[1]; t += 3)
+        if (R8(0x112B8u + t[0]) & t[1]) return t[2];
+    return 0;
+}
+
+/* every 5 ms while Home is down, n = how long: the button need not be held any more when Home is let go */
+void latch(uint32_t n)
+{
+    uint32_t m = held_mode();
+    if (m || n == 1) R8(LATCH) = m;
+}
+
+/* Home let go: 1 = MODE is set to another mode that has a host, 0 = go on as the firmware does. Minus is left to the
+ * firmware's calibration combination. */
+int home_pick(void)
+{
+    uint8_t rec[REC];
+    uint32_t m = held_mode(), c;
+    int busy = R8(LINK) == 1;
+    if (!m) m = R8(LATCH);
+    R8(LATCH) = 0;
+    if (!m || R8(0x112B9u) & 4 || (busy && m == R8(MODE))) return 0;
+    c = addr_class(m);
+    if (c == addr_class(R8(MODE))) {
+        if (top(rec) < 0) return 0;
+    } else {
+        cm(rec, PAGE6 + REC * c, 0);
+        if (rec[7] != MARK || rec[6]) return 0;
+    }
+    if (busy) R8(LINK) = 0;
+    R8(MODE) = m;
+    R8(STATE) = 3;
+    return 1;
 }
 
 /* once a pairing for profile p has connected: save the host to p's slot for this mode */

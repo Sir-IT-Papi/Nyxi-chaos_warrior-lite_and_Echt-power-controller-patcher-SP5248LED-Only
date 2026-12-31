@@ -110,21 +110,47 @@ int choose(int alone)
     return 1;
 }
 
-/* Home let go at power-on. With a mode button held: go to that mode and reconnect to its device. Without
- * one, or if that mode has no device, 0: the stock reconnect to the last device. Minus is left to the stock
- * calibration combination. */
-int home_pick(void)
+/* can this slot be reached (a mode button, or sync alone)? */
+__attribute__((noinline)) int slot_on(int s) { return CFG2.btn[s][1] || (int8_t)CFG2.alone == s; }
+
+/* does this slot have a device to reconnect to? */
+__attribute__((noinline)) int has_host(int s)
 {
     uint8_t rec[8], tag;
-    if (!(CFG2.flags & F_HOME) || R8(0x115F5u) & 4) return 0;
-    int s = held_slot();
-    if (s < 0) return 0;
     READ(&tag, TAG, 1);
     int here = (tag & 0xFC) == 0xA0 && (tag & 3) == s;
     READ(rec, here ? PAGE1 : SLOT(s), 8);
-    if (rec[6] != 0 || (!here && rec[7] != mark(s))) return 0;
+    return rec[6] == 0 && (here || rec[7] == mark(s));
+}
+
+/* Every 5 ms while Home is down (n = how long): remember a mode button, so that it need not be held any more when
+ * Home is let go. */
+void latch(uint32_t n)
+{
+    int s = held_slot();
+    if (n == 1) R8(LATCH) = 0;
+    if (s >= 0) R8(LATCH) = s + 1;
+}
+
+/* Home let go at power-on. With a mode button held: go to that mode and reconnect to its device. Without
+ * one, or if that mode has no device, 0: the stock reconnect to the last device. If the last mode is turned off
+ * in the app, the first mode that is on and has a device takes its place. Minus is left to the stock
+ * calibration combination. */
+int home_pick(void)
+{
+    if (R8(0x115F5u) & 4) return 0;
+    int s = CFG2.flags & F_HOME ? held_slot() : -1, now = slot_now(), busy = R8(LINK) == 1;
+    if (s < 0 && CFG2.flags & F_HOME) s = R8(LATCH) - 1;
+    R8(LATCH) = 0;
+    if (busy && (s < 0 || s == now)) return 0;      /* reconnecting already: any button does that when it wakes the Lite */
+    if (s < 0) {
+        if (now < 0 || slot_on(now)) return 0;
+        for (s = 0; s < 4 && !(slot_on(s) && has_host(s)); s++) { }
+        if (s == 4) return 0;
+    } else if (!has_host(s)) return 0;
     set_slot(s);
     R8(0x1156Du) = 4;
+    if (busy) R8(LINK) = 0;
     R16(0x11540u) = 0;
     return 1;
 }
@@ -133,12 +159,10 @@ int home_pick(void)
  * mode's device, or pair if it has none. The mode is saved once a connection opens, as in pairing. */
 void route(void)
 {
-    uint8_t rec[8];
     sync_slot();                                    /* Xbox profile 1 <-> 2: no restart, so do it here */
     if (R8(0x1156Du) != 4) {
         if (!CAPTURE || !(CFG2.flags & F_CAPTURE)) return;
-        READ(rec, PAGE1, 8);
-        if (rec[6] != 0) return;
+        if (!has_host(slot_now())) return;          /* sync_slot has put its record in page 1 */
     }
     R8(0x10F71u) = 1;
     R8(0x1156Du) = 4;
@@ -267,6 +291,25 @@ __attribute__((noinline)) uint32_t wave(uint32_t type, uint32_t p)
     return 255;
 }
 
+/* below about 10 % and not on USB: a red pulse, 1.5 s in every 10 s. Returns 1 if it set the colour. */
+__attribute__((noinline)) int low_battery(uint8_t *dst)
+{
+    uint32_t mv = *(volatile uint16_t *)CFG2.battery, k = FRAME & 2047;
+    if (mv - 2000 >= 1500 || k >= 304 || R32(0x6C) >> 20 & 1) return 0;
+    if (k >= 152) k -= 152;
+    if (k >= 76) k = 151 - k;
+    dst[0] = (k * 3 * CFG.bright >> 8) + 1;
+    dst[1] = dst[2] = 0;
+    return 1;
+}
+
+/* from colour a to b (mix 0-256), level 0-65535 */
+__attribute__((noinline)) void blend(uint8_t *dst, const uint8_t *a, const uint8_t *b, uint32_t mix, uint32_t level)
+{
+    for (int k = 0; k < 3; k++)
+        dst[k] = (((a[k] * (256 - mix) + b[k] * mix) >> 8) * level + 65279) >> 16;
+}
+
 /* The main light's colour: dst = 3 bytes, slot = FX entry. Called for each LED of the light every 5 ms. While
  * pairing or reconnecting the stock blinking uses colour 1, so its meaning stays clear. */
 __attribute__((noinline)) void light(uint8_t *dst, uint32_t slot)
@@ -276,6 +319,7 @@ __attribute__((noinline)) void light(uint8_t *dst, uint32_t slot)
     uint32_t t = TICK, i = 0, j = 0, mix = 0, type = f->type;
     FRAME += (uint8_t)(t - LAST);
     LAST = t;
+    if (CFG2.flags & F_LOWBAT && low_battery(dst)) return;
     if (R8(0x1176Bu) != 3 && R8(0x11042u) != 4 && !R8(0x10F82u)) {
         type = STATIC;
         if (PS4) V_ACTIVE = V_FULL = 0;             /* the next connection starts with basic reports again */
@@ -291,7 +335,5 @@ __attribute__((noinline)) void light(uint8_t *dst, uint32_t slot)
         j = i + 1 == f->n ? 0 : i + 1;
         if (type == FADE) mix = x >> 8 & 0xFF;
     }
-    const uint8_t *a = f->c[i], *b = f->c[j];
-    for (int k = 0; k < 3; k++)
-        dst[k] = (((a[k] * (256 - mix) + b[k] * mix) >> 8) * level + 65279) >> 16;
+    blend(dst, f->c[i], f->c[j], mix, level);
 }

@@ -149,7 +149,7 @@ static void trim(void)
 
 #if defined(NO_BUTTON)          /* start the firmware whatever is held */
 static int turbo_held(void) { return 0; }
-#elif defined(LITE)
+#elif defined(LITE) || defined(ES01)
 /* Warrior Lite: Turbo is port 0x6C0 bit 5 and FN port 0x680 bit 2, low = held (PB5 is the charger's status
  * pin there). Either one counts, because it is not certain which of them carries the gear icon. Same
  * pull-ups as the firmware's own key scan: strong first, then weak. Three reads must agree. */
@@ -174,7 +174,49 @@ static int low3(uint32_t port, uint32_t bit)
  * wants recovery mode, which needs USB: FN does not count then. Either bit alone is enough to let FN count, so
  * that recovery mode stays reachable if one of them is not what it should be. */
 static int woken_by_key(void) { return !(REG(0x6C) & 0x180000); }
-static int turbo_held(void) { return low3(0x6C0, 0x20) || (!woken_by_key() && low3(0x680, 0x04)); }
+#if defined(LITE)
+/* Until app 2.6 Turbo alone was enough: held while switching on without USB, the controller sat in recovery
+ * mode and looked dead. Now neither counts then. */
+static int turbo_held(void) { return !woken_by_key() && (low3(0x6C0, 0x20) || low3(0x680, 0x04)); }
+#else
+/* ECHTPower ES01: its Turbo key and light button are behind a shift register with six other keys. The register gets
+ * its supply from port 0x600 bit 1; port 0x6C0 bit 2 is its clock, bit 3 its data (low = held), bit 4 its load line
+ * (low = take the keys). Same sequence as the firmware's key scan. Bit 7 of the result is the light button, bit 6
+ * Turbo. Either one counts, but only alone and three times in a row: a register that does not answer reads as all or
+ * nothing. Only with USB present. */
+static uint32_t shift_keys(void)
+{
+    uint32_t v = 0;
+    REG(0x6C8) &= ~0x14u;
+    wait(100);
+    REG(0x6C8) |= 0x10;
+    wait(20);
+    for (int i = 0; i < 8; i++) {
+        v = v << 1 | (~REG(0x6C8) >> 3 & 1);
+        REG(0x6C8) &= ~4u;
+        wait(40);
+        REG(0x6C8) |= 4;
+        wait(40);
+    }
+    return v;
+}
+static int turbo_held(void)
+{
+    if (!(REG(0x6C) & 0x100000)) return 0;
+    uint32_t s[9] = {REG(0x608), REG(0x60C), REG(0x610), REG(0x614), REG(0x6C8), REG(0x6CC), REG(0x6D0), REG(0x6D4), REG(0x6DC)};
+    REG(0x614) = s[3] & ~2u; REG(0x610) = s[2] | 2;             /* supply on */
+    REG(0x608) = s[0] | 2; REG(0x60C) = s[1] & ~2u;
+    REG(0x6D4) = s[7] & ~0x1Cu; REG(0x6D0) = s[6] | 0x1C;       /* clock and load are outputs, data an input */
+    REG(0x6DC) = (s[8] & ~0x14u) | 8;                           /* pulled up: no answer = nothing held */
+    REG(0x6CC) = (s[5] & ~0x14u) | 8;
+    wait(20000);
+    uint32_t k = shift_keys();
+    for (int i = 0; i < 2; i++) if (shift_keys() != k) k = 0;
+    REG(0x6CC) = s[5]; REG(0x6D0) = s[6]; REG(0x6D4) = s[7]; REG(0x6DC) = s[8]; REG(0x6C8) = s[4];
+    REG(0x60C) = s[1]; REG(0x610) = s[2]; REG(0x614) = s[3]; REG(0x608) = s[0];
+    return k == 0x40 || k == 0x80;
+}
+#endif
 #else
 /* Turbo (PB5) pulled low = held. Pull-up on while reading, registers restored afterwards. */
 static int turbo_held(void)

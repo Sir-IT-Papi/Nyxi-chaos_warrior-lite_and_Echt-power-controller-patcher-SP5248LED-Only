@@ -2,6 +2,33 @@
  * protocol as asm/ds4/ds4.c on the Chaos: basic report 0x01, full report 0x11 with motion and CRC-32 once a
  * driver asks, calibration replies, rumble and light bar. For PCs, Steam and Android; PlayStation consoles need
  * Sony's authentication, which this does not have. Own code, no vendor code. */
+#ifdef ES01                     /* ECHTPower ES01 1.17 */
+#include "../es01/modes.h"
+#define SENDBUF   0x11388u      /* A1 + report */
+#define SENDLEN   0x10FC0u
+#define SENDNOW   0x10FE3u
+#define BTN0      0x11630u
+#define BTN1      0x11631u
+#define BTN2      0x11632u
+#define TRIG_L    0x11638u
+#define TRIG_R    0x11639u
+#define HAT       0x11014u
+#define STICKS    0x112D0u
+#define IMU       0x117F0u
+#define CHARGE    0x11718u
+#define RXBUF     0x11518u
+#define RUMBLE_S  0x11710u
+#define KEYREPORT 0x1171Eu
+#define VOLTAGE   R16(0x124E8u)
+#define STAMP     (R32(MS) * 375u / 2)      /* 5.33 us units */
+/* A pause means a new connection: basic reports again until a driver asks */
+static void alive(void)
+{
+    uint32_t t = R32(MS);
+    if (t - V_LAST > 300) V_ACTIVE = V_FULL = 0;
+    V_LAST = t;
+}
+#else
 #include "lite.h"
 
 #define SENDBUF   0x113B8u      /* A1 + report */
@@ -19,6 +46,11 @@
 #define CHARGE    0x1176Au      /* 2 charging, 4 charged */
 #define RXBUF     0x11578u      /* output report, after the A2 byte */
 #define RUMBLE_S  0x11760u
+#define KEYREPORT 0x11770u      /* extra Generic-mode key report */
+#define VOLTAGE   (*(volatile uint16_t *)CFG2.battery)      /* mV */
+#define STAMP     (R32(TICKS) * 1875u / 2)                  /* 5.33 us units */
+#define alive()
+#endif
 #define ZMAGIC    0x5A44534Cu
 
 struct zero {                   /* gyro zeroing, as on the Chaos */
@@ -85,7 +117,7 @@ __attribute__((noinline)) void imu_fill(volatile uint8_t *c)
 __attribute__((noinline)) void finish(volatile uint8_t *b)
 {
     volatile uint8_t *c = b + 4;
-    int32_t lvl = ((int32_t)*(volatile uint16_t *)CFG2.battery - 3400) / 75;    /* 3.40 V .. 4.15 V -> 0..10 */
+    int32_t lvl = ((int32_t)VOLTAGE - 3400) / 75;    /* 3.40 V .. 4.15 V -> 0..10 */
     lvl = lvl < 0 ? 0 : lvl > 10 ? 10 : lvl;
     if (R32(0x6C) & 1u << 20) lvl = (R8(CHARGE) == 4 ? 11 : lvl) | 0x10;
     c[29] = lvl;
@@ -109,6 +141,7 @@ int ps4_report(void)
         for (uint32_t i = 0; i < 8 + sizeof(struct zero); i++) R8(V_BASE + i) = 0;
         Z->magic = ZMAGIC;
     }
+    alive();
     for (int i = 0; i < 79; i++) b[i] = 0;
     b[0] = 0xA1; b[1] = 0x11; b[2] = 0xC0;
     for (int i = 0; i < 4; i++) c[i] = R16(STICKS + 2 * i) >> 8;
@@ -118,11 +151,11 @@ int ps4_report(void)
     c[5] = (b0 >> 6 & 3) | (l > 30) << 2 | (r > 30) << 3 | (b1 << 2 & 0x30) | (b1 << 1 & 0xC0);
     c[6] = (b2 >> 4 & 3) | ++V_COUNT << 2;                  /* PS = Home, touchpad = Capture */
     c[7] = l; c[8] = r;
-    uint32_t ts = R32(TICKS) * 1875u / 2;                   /* 5.33 us units */
+    uint32_t ts = STAMP;
     c[9] = ts; c[10] = ts >> 8;
     imu_fill(c);
     finish(b);
-    R8(0x11770u) = 0;                                       /* no extra Generic-mode key report */
+    R8(KEYREPORT) = 0;                                      /* no extra Generic-mode key report */
     R8(SENDNOW) = 1;
     return 1;
 }
@@ -136,6 +169,7 @@ int ps4_get(volatile uint8_t *slot, volatile uint8_t *req)
     uint32_t id = req[1], len;
     volatile uint8_t *o = slot + 0x0F;
     if (slot_now() != 3 || (id != 2 && id != 5 && id != 0xA3)) return 0;
+    alive();
     for (int i = 0; i < 50; i++) o[i] = 0;
     o[0] = 0xA3; o[1] = id;
     if (id == 0xA3) {                                       /* firmware info */
@@ -164,10 +198,14 @@ int ps4_output(void)
     if (f & 1)
         for (int i = 0; i < 2; i++) {
             uint32_t v = R8(RXBUF + 7 - i);                 /* strong, weak */
+#ifdef ES01
+            if (v && !R8(0x10FD8u + i)) R8(0x10FD8u + i) = 15;  /* the stock start-up kick */
+#else
             if (v && v < 0x32 && !R8(0x1186Au)) {           /* same minimum and start-up kick as stock Xbox mode */
                 v = 0x32;
                 R8(0x10FECu + i) = 10;
             }
+#endif
             R8(RUMBLE_S + i) = v;
         }
     if (f & 2) {

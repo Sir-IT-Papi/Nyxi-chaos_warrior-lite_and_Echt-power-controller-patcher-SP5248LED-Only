@@ -15,8 +15,8 @@ fi
 echo "Using $PY ($("$PY" --version))"
 rm -rf .build-venv
 "$PY" -m venv .build-venv
-.build-venv/bin/pip install --quiet pyinstaller sv-ttk
-.build-venv/bin/python -m PyInstaller --noconfirm --onefile --windowed --name NYXI_Chaos_Tool --collect-data sv_ttk --collect-submodules nyxitool \
+.build-venv/bin/pip install --quiet pyinstaller
+.build-venv/bin/python -m PyInstaller --noconfirm --onefile --windowed --name NYXI_Chaos_Tool --collect-submodules nyxitool \
     --add-data "nyxitool/helpers:nyxitool/helpers" --add-data "nyxitool/icon.png:nyxitool" nyxi-tool.py
 # a build without Tk opens no window at all; refuse to hand that out
 # (list the bundled files; the archive is compressed, so searching its bytes is unreliable)

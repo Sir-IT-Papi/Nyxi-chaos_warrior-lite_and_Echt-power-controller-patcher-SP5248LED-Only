@@ -82,6 +82,34 @@ def check_boot_area(b):
         return f"DOWN block byte-sum is {sum(down) % 256:#04x}, must be 0 (startup code refuses to boot)"
     return None
 
+OTHER_CONTROLLER = 3                       # exit code: the backup is from another controller
+MAC_AT = {"a1ca51da724cb6103658c05d7d4e2051": 0x143, "a1ca51da724cb6103658c05d7d4e2205": 0x143}   # Warrior Lite, ES01
+
+
+def identity(flash):
+    """({models}, {Bluetooth addresses}) named in the startup slots of a flash image."""
+    models, macs = set(), set()
+    for o in (0, 0x1000):
+        s = bytes(flash[o:o + 0x1000])
+        if s[0xC0:0xC4] != bytes([0xC4, 0xCF, 0xD7, 0xCE]) or sum(s[0xC0:0x100]) % 256:
+            continue
+        model = s[0xC4:0xD4].hex()
+        at = MAC_AT.get(model, 0x14F)
+        models.add(model)
+        if s[at:at + 6] not in (bytes(6), b"\xff" * 6):
+            macs.add(s[at:at + 6])
+    return models, macs
+
+
+def other_controller(live, image):
+    """Why the image is not from the controller with this flash, or None (same one, or it cannot be told)."""
+    (m0, a0), (m1, a1) = identity(live), identity(image)
+    if m0 and m1 and not m0 & m1:
+        return "another controller model"
+    if a0 and a1 and not a0 & a1:
+        return "another controller of the same model: its Bluetooth address and pairings would be copied"
+    return None
+
 # ---------------- SG_IO ----------------
 SG_IO, TO_DEV, FROM_DEV, NONE = 0x2285, -2, -3, -1
 class Hdr(ctypes.Structure):
@@ -278,6 +306,7 @@ def main():
     sub.add_parser("dump").add_argument("file")
     rs = sub.add_parser("restore", help="rewrite the whole flash from a full backup image (only changed 4 KB sectors)")
     rs.add_argument("file")
+    rs.add_argument("--from-another-controller", action="store_true", help="write it although it is not this controller's backup")
     wb = sub.add_parser("write-boot")
     wb.add_argument("file")
     wb.add_argument("--addr", type=lambda x: int(x, 0), default=0, choices=[0, 0x1000],
@@ -316,6 +345,12 @@ def main():
             sys.exit(f"Image is {len(image)} bytes but the flash is {size}. Nothing was written.")
         print("Comparing the controller's flash with the image ...")
         current = read(dev, 0, size)
+        why = other_controller(current, image)
+        if why:
+            print(f"[WARN] this backup is from {why}.")
+            if not a.from_another_controller:
+                print("Nothing was written.")
+                sys.exit(OTHER_CONTROLLER)
         todo = write_order(o for o in range(0, size, 0x1000) if current[o:o + 0x1000] != image[o:o + 0x1000])
         if not todo:
             print("The flash already matches the image; nothing to do."); return

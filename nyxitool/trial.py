@@ -23,6 +23,7 @@ OPTIONS = {
                                              "generic": "B", "switch": "C", "ps4": "D"}}),
     "charger_nyxi": ("NYXI charger setting", {"charger_nyxi": True}),
     "turbo_off": ("rapid-fire off", {"turbo_off": True}),
+    "usb_keep": ("staying connected on USB", {"usb_keep": True}),
     "xbox_rumble_fix": ("Xbox-mode rumble fix", {"xbox_rumble_fix": True}),
     "motion_fast": ("faster motion sensor", {"motion_fast": True}),
     "idle_off": ("idle power-off", {"idle_off": "30"}),
@@ -34,7 +35,8 @@ OPTIONS = {
                                                                        effect=["puke"] * 8)}),
     "ds4": ("PS4 controller mode", {"ds4": True}),
     "low_battery": ("low-battery warning", {"low_battery": True}),
-    "mode_switch": ("switching modes without pairing", {"mode_switch": True}),
+    "mode_switch": ("switching modes without pairing", {"mode_switch": True, "home_switch": False}),
+    "home_switch": ("Home with a mode button", {"mode_switch": True, "home_switch": True}),
     "profiles": ("D-pad profiles", {"mode_switch": True, "profiles": True}),
     "stick_shape": ("round sticks, dead zone and full tilt", {"stick_shape": "round"}),
     "back_buttons": ("back buttons", {"back_buttons": ["a"] * 4}),
@@ -43,8 +45,9 @@ OPTIONS = {
 
 def _off(target="chaos"):
     c = F.default_config(target)
-    c.update(power_on=copy.deepcopy(F.STOCK_POWER_ON), battery_meter=False, charger_nyxi=False, turbo_off=False,
-             xbox_rumble_fix=False, motion_fast=False, ds4=False, low_battery=False, mode_switch=False, profiles=False,
+    c.update(power_on=copy.deepcopy(F.STOCK_POWER_ON), battery_meter=False, charger_nyxi=False, turbo_off=False, usb_keep=False,
+             xbox_rumble_fix=False, motion_fast=False, ds4=False, low_battery=False, mode_switch=False, home_switch=False,
+             profiles=False,
              back_buttons=["stock"] * 4, idle_off="stock", palette=list(F.PALETTE_STOCK), preset_leds=F.preset_defaults())
     c["ring_profiles"]["enabled"] = False
     c["names"]["on"] = dict.fromkeys(c["names"]["on"], False)
